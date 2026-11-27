@@ -1,0 +1,23 @@
+# Go & Wails build outputs
+/build/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Frontend
+/frontend/node_modules/
+/frontend/dist/
+/frontend/wailsjs/
+
+# Local runtime data & secrets
+*.db
+*.db-shm
+*.db-wal
+*.log
+.env
+.env.*
+backups/
+exports/
