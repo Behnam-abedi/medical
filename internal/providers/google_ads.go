@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"medmarket-intelligence/internal/domain/common"
@@ -27,6 +28,7 @@ const (
 
 // GoogleAdsProvider آداپتور رسمی Google Ads API و Keyword Planner با پشتیبانی شفاف از Global-All و Global-FA.
 type GoogleAdsProvider struct {
+	mu            sync.RWMutex
 	secrets       security.SecretStore
 	httpClient    *http.Client
 	oauthTokenURL string
@@ -65,6 +67,25 @@ func NewGoogleAdsProviderWithEndpoints(
 		oauthTokenURL: strings.TrimRight(oauthTokenURL, "/"),
 		apiBaseURL:    strings.TrimRight(apiBaseURL, "/"),
 	}
+}
+
+// SetHTTPClient کلاینت HTTP متصل به مدیر پروکسی پویا را روی آداپتور Google Ads تزریق می‌کند.
+func (p *GoogleAdsProvider) SetHTTPClient(httpClient *http.Client) {
+	if httpClient == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.httpClient = httpClient
+}
+
+func (p *GoogleAdsProvider) currentHTTPClient() *http.Client {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.httpClient != nil {
+		return p.httpClient
+	}
+	return &http.Client{Timeout: 30 * time.Second}
 }
 
 func (p *GoogleAdsProvider) ID() string          { return "google_ads" }
@@ -262,15 +283,12 @@ func (p *GoogleAdsProvider) FetchKeywordMetrics(ctx context.Context, req Keyword
 		return nil, err
 	}
 
-	// عدم ارسال geoTargetConstants دقیقاً معادل All Locations در Google Keyword Planner است.
-	// عدم ارسال language (در حالت language = "all") دقیقاً معادل All Languages است.
 	payload := map[string]any{
 		"keywords":           cleanKeywords,
 		"keywordPlanNetwork": "GOOGLE_SEARCH",
 	}
 	switch langReq {
 	case "all":
-		// عمداً فیلد language ارسال نمی‌شود (All Languages)
 	case "en":
 		payload["language"] = googleAdsLangEnglish
 	default:
@@ -278,7 +296,7 @@ func (p *GoogleAdsProvider) FetchKeywordMetrics(ctx context.Context, req Keyword
 	}
 	if req.IncludeHistory {
 		payload["historicalMetricsOptions"] = map[string]any{
-			"includeAverageCpc": false,
+			"includeAverageCpc": true,
 		}
 	}
 
@@ -314,7 +332,7 @@ func (p *GoogleAdsProvider) FetchKeywordMetrics(ctx context.Context, req Keyword
 		httpReq.Header.Set("login-customer-id", creds.loginCustomerID)
 	}
 
-	resp, err := p.httpClient.Do(httpReq)
+	resp, err := p.currentHTTPClient().Do(httpReq)
 	if err != nil {
 		return nil, &ProviderError{
 			ProviderID: p.ID(),
@@ -390,6 +408,7 @@ func (p *GoogleAdsProvider) FetchKeywordMetrics(ctx context.Context, req Keyword
 		km := resItem.KeywordMetrics
 		avgVal := parseFlexibleInt64(km.AvgMonthlySearches)
 		compIdx := parseFlexibleFloat64(km.CompetitionIndex)
+		avgCpcMicros := parseFlexibleInt64(km.AverageCpcMicros)
 		bidLow := parseFlexibleInt64(km.LowTopOfPageBidMicros)
 		bidHigh := parseFlexibleInt64(km.HighTopOfPageBidMicros)
 
@@ -422,6 +441,10 @@ func (p *GoogleAdsProvider) FetchKeywordMetrics(ctx context.Context, req Keyword
 			rec.AvgMonthlySearches = avgVal
 			rec.Competition = normalizeCompetitionLevel(km.Competition)
 			rec.CompetitionIndex = compIdx
+			if avgCpcMicros != nil {
+				cpcVal := float64(*avgCpcMicros) / 1_000_000.0
+				rec.CPC = &cpcVal
+			}
 			rec.TopBidLow = bidLow
 			rec.TopBidHigh = bidHigh
 		}
@@ -452,7 +475,7 @@ func (p *GoogleAdsProvider) exchangeRefreshToken(ctx context.Context, creds goog
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.currentHTTPClient().Do(req)
 	if err != nil {
 		return "", &ProviderError{
 			ProviderID: p.ID(),
@@ -499,7 +522,7 @@ func classifyGoogleAdsHTTPError(providerID string, status int, rawBody string) *
 	upper := strings.ToUpper(rawBody)
 
 	switch {
-case status == http.StatusUnauthorized || status == http.StatusForbidden:
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return &ProviderError{
 			ProviderID: providerID,
 			Category:   common.ErrCategoryAPIAuth,
@@ -566,6 +589,7 @@ type googleAdsMetricDetail struct {
 	AvgMonthlySearches     json.RawMessage            `json:"avgMonthlySearches"`
 	Competition            string                     `json:"competition"`
 	CompetitionIndex       json.RawMessage            `json:"competitionIndex"`
+	AverageCpcMicros       json.RawMessage            `json:"averageCpcMicros"`
 	LowTopOfPageBidMicros  json.RawMessage            `json:"lowTopOfPageBidMicros"`
 	HighTopOfPageBidMicros json.RawMessage            `json:"highTopOfPageBidMicros"`
 	MonthlySearchVolumes   []googleAdsMonthlyVolEntry `json:"monthlySearchVolumes"`

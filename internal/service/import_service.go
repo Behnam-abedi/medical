@@ -245,6 +245,8 @@ func (s *ImportService) ImportFile(ctx context.Context, req ImportRequest) (prod
 		})
 	}
 
+	selectedSheet := strings.TrimSpace(req.SheetName)
+
 	switch fileType {
 	case "xlsx":
 		f, err := excelize.OpenFile(cleanPath)
@@ -257,14 +259,13 @@ func (s *ImportService) ImportFile(ctx context.Context, req ImportRequest) (prod
 		if len(sheets) == 0 {
 			return product.ImportBatchResult{}, fmt.Errorf("فایل Excel هیچ شیت معتبری ندارد")
 		}
-		selected := strings.TrimSpace(req.SheetName)
-		if selected == "" || !containsString(sheets, selected) {
-			selected = sheets[0]
+		if selectedSheet == "" || !containsString(sheets, selectedSheet) {
+			selectedSheet = sheets[0]
 		}
 
-		rowsIter, err := f.Rows(selected)
+		rowsIter, err := f.Rows(selectedSheet)
 		if err != nil {
-			return product.ImportBatchResult{}, fmt.Errorf("خطا در خواندن شیت %q: %w", selected, err)
+			return product.ImportBatchResult{}, fmt.Errorf("خطا در خواندن شیت %q: %w", selectedSheet, err)
 		}
 		defer rowsIter.Close()
 
@@ -281,6 +282,7 @@ func (s *ImportService) ImportFile(ctx context.Context, req ImportRequest) (prod
 		}
 
 	case "csv":
+		selectedSheet = ""
 		reader, closer, err := openCSVReader(cleanPath)
 		if err != nil {
 			return product.ImportBatchResult{}, err
@@ -303,7 +305,13 @@ func (s *ImportService) ImportFile(ctx context.Context, req ImportRequest) (prod
 		}
 	}
 
-	batchResult, err := s.repo.ImportBatch(ctx, rowsInput)
+	meta := product.ImportBatchMeta{
+		FileName:                 filepath.Base(cleanPath),
+		SheetName:                selectedSheet,
+		DefaultSourceSite:        strings.TrimSpace(req.DefaultSourceSite),
+		SkipAutoCreateCategories: true,
+	}
+	batchResult, err := s.repo.ImportBatchWithMeta(ctx, meta, rowsInput)
 	if err != nil {
 		return batchResult, err
 	}
@@ -311,6 +319,16 @@ func (s *ImportService) ImportFile(ctx context.Context, req ImportRequest) (prod
 	batchResult.UnparsedPriceCount = unparsedPriceCount
 	batchResult.Warnings = append(batchResult.Warnings, warnings...)
 	return batchResult, nil
+}
+
+// ListImportBatches فهرست بسته‌های فایل محصولات واردشده را برمی‌گرداند.
+func (s *ImportService) ListImportBatches(ctx context.Context, limit int) ([]product.ImportBatchRecord, error) {
+	return s.repo.ListImportBatches(ctx, limit)
+}
+
+// DeleteImportBatch یک بسته/لیست واردشده را همراه با تمام داده‌های مرتبط به‌صورت اتمیک حذف می‌کند.
+func (s *ImportService) DeleteImportBatch(ctx context.Context, batchID int64) (product.DeleteImportBatchResult, error) {
+	return s.repo.DeleteImportBatch(ctx, batchID)
 }
 
 // SuggestColumnMapping بر اساس نام سرستون‌های فارسی و انگلیسی، نگاشت اولیه را پیشنهاد می‌دهد.

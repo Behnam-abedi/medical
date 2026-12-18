@@ -40,6 +40,18 @@ func (a *App) AnalyzeProductsBatchWithAI(req domainai.BatchAnalysisRequest) (dom
 	return a.aiService.AnalyzeProductsBatch(a.runtimeCtx(), req)
 }
 
+func (a *App) StartBatchAIAnalysis(req domainai.StartBatchAnalysisRequest) (domainai.BatchAnalysisProgress, error) {
+	return a.aiService.StartBatchAnalysis(a.runtimeCtx(), req)
+}
+
+func (a *App) GetBatchAIAnalysisProgress() domainai.BatchAnalysisProgress {
+	return a.aiService.GetBatchAnalysisProgress()
+}
+
+func (a *App) CancelBatchAIAnalysis() bool {
+	return a.aiService.CancelBatchAnalysis()
+}
+
 func (a *App) GetLatestAIAnalysis(productID int64) (*domainai.AnalysisRecord, error) {
 	return a.aiService.GetLatestAnalysis(a.runtimeCtx(), productID)
 }

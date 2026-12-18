@@ -16,6 +16,13 @@ import {
   ProductIntelligenceModal,
   type DetailTab,
 } from "../products/ProductIntelligenceModal";
+import {
+  AdvancedFilterPanel,
+  buildAdvancedFilterPayload,
+  countActiveFilters,
+  createInitialFilterState,
+  type FilterFormState,
+} from "../products/AdvancedFilterPanel";
 
 interface OpportunitiesPageProps {
   onDatabaseChanged: () => void;
@@ -49,11 +56,11 @@ export function OpportunitiesPage({ onDatabaseChanged }: OpportunitiesPageProps)
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedType, setSelectedType] = useState<string>("all");
-  const [categoryId, setCategoryId] = useState<number | null>(null);
-  const [brand, setBrand] = useState("all");
   const [minConfidence, setMinConfidence] = useState(40);
+  const [advFilters, setAdvFilters] = useState<FilterFormState>(() => createInitialFilterState("all"));
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const [filters, setFilters] = useState<FilterOptions | null>(null);
+  const [filterOptions, setFilterOptions] = useState<FilterOptions | null>(null);
   const [result, setResult] = useState<OpportunityResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [detailTarget, setDetailTarget] = useState<{ id: number; tab: DetailTab } | null>(null);
@@ -65,9 +72,11 @@ export function OpportunitiesPage({ onDatabaseChanged }: OpportunitiesPageProps)
 
   useEffect(() => {
     getProductFilterOptions()
-      .then((opt) => setFilters(opt))
+      .then((opt) => setFilterOptions(opt))
       .catch(() => {});
   }, []);
+
+  const activeFilterCount = useMemo(() => countActiveFilters(advFilters, "all"), [advFilters]);
 
   const loadOpportunities = useCallback(async () => {
     setIsLoading(true);
@@ -75,10 +84,11 @@ export function OpportunitiesPage({ onDatabaseChanged }: OpportunitiesPageProps)
       const res = await detectMarketOpportunities({
         search: debouncedSearch,
         opportunityType: selectedType,
-        categoryId,
-        brand,
+        categoryId: null,
+        brand: "all",
         minConfidence,
         limit: 150,
+        advancedFilter: buildAdvancedFilterPayload(advFilters),
       });
       setResult(res);
     } catch (err: unknown) {
@@ -90,7 +100,7 @@ export function OpportunitiesPage({ onDatabaseChanged }: OpportunitiesPageProps)
     } finally {
       setIsLoading(false);
     }
-  }, [debouncedSearch, selectedType, categoryId, brand, minConfidence, addToast]);
+  }, [debouncedSearch, selectedType, minConfidence, advFilters, addToast]);
 
   useEffect(() => {
     loadOpportunities();
@@ -206,40 +216,14 @@ export function OpportunitiesPage({ onDatabaseChanged }: OpportunitiesPageProps)
       )}
 
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <input
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="جستجوی محصول یا برند..."
-            className="lg:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+            className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           />
-
-          <select
-            value={categoryId ?? ""}
-            onChange={(e) => setCategoryId(e.target.value ? Number(e.target.value) : null)}
-            className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-          >
-            <option value="">همه دسته‌بندی‌ها</option>
-            {(filters?.categories ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={brand}
-            onChange={(e) => setBrand(e.target.value)}
-            className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-          >
-            <option value="all">همه برندها</option>
-            {(filters?.brands ?? []).map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
 
           <select
             value={minConfidence}
@@ -250,7 +234,33 @@ export function OpportunitiesPage({ onDatabaseChanged }: OpportunitiesPageProps)
             <option value={55}>اطمینان داده ۵۵٪+</option>
             <option value={70}>اطمینان داده ۷۰٪+</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border font-medium ${
+              filtersOpen || activeFilterCount > 0
+                ? "border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300"
+                : "border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            فیلترهای پیشرفته
+            {activeFilterCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-teal-600 text-white text-[10px]">
+                {formatNumber(activeFilterCount, numeralStyle)}
+              </span>
+            )}
+          </button>
         </div>
+
+        <AdvancedFilterPanel
+          open={filtersOpen}
+          presetStatus="all"
+          filters={advFilters}
+          options={filterOptions}
+          onChange={setAdvFilters}
+          onReset={() => setAdvFilters(createInitialFilterState("all"))}
+        />
       </section>
 
       <section className="space-y-3 text-xs">

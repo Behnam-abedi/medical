@@ -67,6 +67,9 @@ func Open(dbPath string) (*Database, error) {
 		return nil, fmt.Errorf("خطا در اجرای Migration دیتابیس: %w", err)
 	}
 
+	// اطمینان از وجود آمار Query Planner (sqlite_stat1) و جمع‌وجور نگه داشتن WAL
+	database.ensurePlannerStatsLocked()
+
 	return database, nil
 }
 
@@ -97,6 +100,8 @@ func configurePragmas(sqlDB *sql.DB) error {
 		"PRAGMA synchronous = NORMAL;",
 		"PRAGMA busy_timeout = 10000;",
 		"PRAGMA temp_store = MEMORY;",
+		"PRAGMA cache_size = -64000;",
+		"PRAGMA wal_autocheckpoint = 1000;",
 	}
 
 	for _, pragma := range pragmas {
@@ -105,7 +110,38 @@ func configurePragmas(sqlDB *sql.DB) error {
 		}
 	}
 
+	// حافظه نگاشت‌شده (mmap) اختیاری است؛ در صورت عدم پشتیبانی درایور یا سیستم‌عامل بدون خطا رد می‌شود.
+	_, _ = sqlDB.Exec("PRAGMA mmap_size = 268435456;")
+
 	return nil
+}
+
+// ensurePlannerStatsLocked در صورت نبود آمار sqlite_stat1 روی دیتابیس دارای داده، ANALYZE را یک‌بار اجرا می‌کند
+// تا SQLite همیشه بهترین ایندکس و ترتیب JOIN را انتخاب کند.
+func (d *Database) ensurePlannerStatsLocked() {
+	if d == nil || d.db == nil {
+		return
+	}
+	var statTableExists int
+	if err := d.db.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1';",
+	).Scan(&statTableExists); err != nil {
+		return
+	}
+	needAnalyze := statTableExists == 0
+	if !needAnalyze {
+		var statRows int
+		if err := d.db.QueryRow("SELECT COUNT(*) FROM sqlite_stat1;").Scan(&statRows); err == nil && statRows == 0 {
+			needAnalyze = true
+		}
+	}
+	if needAnalyze {
+		var prodCount int
+		if err := d.db.QueryRow("SELECT COUNT(*) FROM products;").Scan(&prodCount); err == nil && prodCount > 0 {
+			_, _ = d.db.Exec("ANALYZE;")
+		}
+	}
+	_, _ = d.db.Exec("PRAGMA optimize;")
 }
 
 // DB دسترسی کنترل‌شده به *sql.DB را برای Repositoryهای لایه sqlite فراهم می‌کند.
@@ -130,6 +166,8 @@ func (d *Database) Close() error {
 	if d.db == nil {
 		return nil
 	}
+	_, _ = d.db.Exec("PRAGMA optimize;")
+	_, _ = d.db.Exec("PRAGMA wal_checkpoint(PASSIVE);")
 	err := d.db.Close()
 	d.db = nil
 	return err

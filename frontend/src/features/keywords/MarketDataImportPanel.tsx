@@ -10,6 +10,7 @@ import {
 import { useUI } from "../../context/UIContext";
 import { formatNumber } from "../../utils/format";
 import { StatusBadge } from "../../components/ui/StatusBadge";
+import { ExternalBundleImportPanel } from "./ExternalBundleImportPanel";
 
 interface MarketDataImportPanelProps {
   onImported: () => void;
@@ -170,6 +171,8 @@ export function MarketDataImportPanel({ onImported }: MarketDataImportPanelProps
 
   return (
     <div className="space-y-5 text-xs">
+      <ExternalBundleImportPanel onImported={onImported} />
+
       {lastResult && (
         <section className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 space-y-2 text-emerald-800 dark:text-emerald-200">
           <div className="flex flex-wrap items-center justify-between gap-2">

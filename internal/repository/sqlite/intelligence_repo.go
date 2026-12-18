@@ -71,6 +71,12 @@ func (r *IntelligenceRepository) ListScoredProducts(
 		args = append(args, comp)
 	}
 
+	if query.AdvancedFilter != nil {
+		appendAdvancedProductFilterSQL(query.AdvancedFilter, &whereParts, &args, advancedFilterSQLOptions{
+			CompetitionExprSQL: competitionExpr(cols),
+		})
+	}
+
 	orderSQL := buildRankedOrderSQL(query.SortBy, cols)
 	limit := query.Limit
 	if limit <= 0 || limit > 1000 {

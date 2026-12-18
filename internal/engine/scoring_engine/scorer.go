@@ -399,6 +399,7 @@ func (s *Scorer) Calculate(in analytics.ProductScoreInput, now time.Time) analyt
 		AvgMonthlySearches: avgVolPtr,
 		QoQGrowthPct:       trend.AdjustedQoQGrowthPct,
 		YoYGrowthPct:       trend.AdjustedYoYGrowthPct,
+		StabilityScore:     trend.StabilityScore,
 		TrendDirection:     trendDir,
 		SeasonalityStatus:  seasonSt,
 		PeakMonth:          trend.PeakMonth,

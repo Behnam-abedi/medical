@@ -1,4 +1,4 @@
-import type { ProductTrendAnalysis } from "./bridge";
+import type { AdvancedFilterPayload, ProductTrendAnalysis } from "./bridge";
 
 export type OpportunityTypeKey =
   | "high_demand_low_competition"
@@ -46,6 +46,7 @@ export interface TopProductsQuery {
   sortBy: string;
   minConfidence: number;
   limit: number;
+  advancedFilter?: AdvancedFilterPayload | null;
 }
 
 export interface TopProductsResult {
@@ -73,6 +74,7 @@ export interface OpportunityQuery {
   brand: string;
   minConfidence: number;
   limit: number;
+  advancedFilter?: AdvancedFilterPayload | null;
 }
 
 export interface OpportunityResult {

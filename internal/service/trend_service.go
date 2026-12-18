@@ -45,7 +45,7 @@ func (s *TrendService) ListTrendOverview(ctx context.Context, query analytics.Tr
 	onlyWithMetrics := query.OnlyWithData ||
 		(query.TrendDirection != "" && query.TrendDirection != "all" && query.TrendDirection != string(common.TrendInsufficientData))
 
-	inputs, err := s.repo.LoadBatchTrendInputs(ctx, onlyWithMetrics, 1000)
+	inputs, err := s.repo.LoadBatchTrendInputsFiltered(ctx, query, onlyWithMetrics, 1500)
 	if err != nil {
 		return analytics.TrendOverviewResult{}, err
 	}
@@ -54,6 +54,15 @@ func (s *TrendService) ListTrendOverview(ctx context.Context, query analytics.Tr
 	searchNorm := textutil.NormalizePersian(query.Search)
 	catNorm := textutil.NormalizePersian(query.CategoryName)
 	brandNorm := textutil.NormalizePersian(query.Brand)
+
+	effDirection := strings.TrimSpace(query.TrendDirection)
+	if (effDirection == "" || effDirection == "all") && query.AdvancedFilter != nil && strings.TrimSpace(query.AdvancedFilter.TrendDirection) != "" {
+		effDirection = strings.TrimSpace(query.AdvancedFilter.TrendDirection)
+	}
+	effSeasonality := strings.TrimSpace(query.SeasonalityStatus)
+	if (effSeasonality == "" || effSeasonality == "all") && query.AdvancedFilter != nil && strings.TrimSpace(query.AdvancedFilter.SeasonalityStatus) != "" {
+		effSeasonality = strings.TrimSpace(query.AdvancedFilter.SeasonalityStatus)
+	}
 
 	res := analytics.TrendOverviewResult{
 		Items: make([]analytics.ProductTrendAnalysis, 0),
@@ -74,6 +83,9 @@ func (s *TrendService) ListTrendOverview(ctx context.Context, query analytics.Tr
 		}
 
 		analysis := s.analyzer.Analyze(in, now)
+		if !matchesLiveTrendAdvancedFilter(analysis, query.AdvancedFilter) {
+			continue
+		}
 		res.TotalEvaluated++
 
 		switch analysis.TrendDirection {
@@ -90,10 +102,10 @@ func (s *TrendService) ListTrendOverview(ctx context.Context, query analytics.Tr
 			res.SeasonalCount++
 		}
 
-		if query.TrendDirection != "" && query.TrendDirection != "all" && analysis.TrendDirection != query.TrendDirection {
+		if effDirection != "" && effDirection != "all" && analysis.TrendDirection != effDirection {
 			continue
 		}
-		if query.SeasonalityStatus != "" && query.SeasonalityStatus != "all" && analysis.SeasonalityStatus != query.SeasonalityStatus {
+		if effSeasonality != "" && effSeasonality != "all" && analysis.SeasonalityStatus != effSeasonality {
 			continue
 		}
 
@@ -105,6 +117,53 @@ func (s *TrendService) ListTrendOverview(ctx context.Context, query analytics.Tr
 		res.Items = res.Items[:limit]
 	}
 	return res, nil
+}
+
+func matchesLiveTrendAdvancedFilter(a analytics.ProductTrendAnalysis, af *common.AdvancedFilter) bool {
+	if af == nil {
+		return true
+	}
+	if af.MinSearchVolume != nil {
+		if a.AvgMonthlySearches == nil || *a.AvgMonthlySearches < float64(*af.MinSearchVolume) {
+			return false
+		}
+	}
+	if af.MaxSearchVolume != nil {
+		if a.AvgMonthlySearches == nil || *a.AvgMonthlySearches > float64(*af.MaxSearchVolume) {
+			return false
+		}
+	}
+	if af.MinQoQGrowth != nil {
+		if a.AdjustedQoQGrowthPct == nil || *a.AdjustedQoQGrowthPct < *af.MinQoQGrowth {
+			return false
+		}
+	}
+	if af.MaxQoQGrowth != nil {
+		if a.AdjustedQoQGrowthPct == nil || *a.AdjustedQoQGrowthPct > *af.MaxQoQGrowth {
+			return false
+		}
+	}
+	if af.MinYoYGrowth != nil {
+		if a.AdjustedYoYGrowthPct == nil || *a.AdjustedYoYGrowthPct < *af.MinYoYGrowth {
+			return false
+		}
+	}
+	if af.MaxYoYGrowth != nil {
+		if a.AdjustedYoYGrowthPct == nil || *a.AdjustedYoYGrowthPct > *af.MaxYoYGrowth {
+			return false
+		}
+	}
+	if af.MinStabilityScore != nil {
+		if a.StabilityScore == nil || *a.StabilityScore < *af.MinStabilityScore {
+			return false
+		}
+	}
+	if af.MaxStabilityScore != nil {
+		if a.StabilityScore == nil || *a.StabilityScore > *af.MaxStabilityScore {
+			return false
+		}
+	}
+	return true
 }
 
 func sortTrendItems(items []analytics.ProductTrendAnalysis, sortBy string) {

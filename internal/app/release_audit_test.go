@@ -40,9 +40,9 @@ func TestReleaseAudit_EndToEndSecurityDataIntegrityAndFullPipeline(t *testing.T)
 	application.Startup(ctx)
 	defer application.Shutdown(ctx)
 
-	// ۱. بررسی سلامت دیتابیس، WAL، Foreign Keys و نسخه مایگریشن ۷
+	// ۱. بررسی سلامت دیتابیس، WAL، Foreign Keys و نسخه مایگریشن ۹
 	dbStatus, err := application.GetDatabaseStatus()
-	if err != nil || !dbStatus.Connected || strings.ToLower(dbStatus.JournalMode) != "wal" || !dbStatus.ForeignKeysEnabled || dbStatus.SchemaVersion != 7 {
+	if err != nil || !dbStatus.Connected || strings.ToLower(dbStatus.JournalMode) != "wal" || !dbStatus.ForeignKeysEnabled || dbStatus.SchemaVersion != 19 {
 		t.Fatalf("وضعیت دیتابیس آماده انتشار نیست: %+v err=%v", dbStatus, err)
 	}
 

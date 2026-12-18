@@ -108,6 +108,35 @@ export interface AIBatchAnalysisResult {
   results: AIAnalysisRecord[];
 }
 
+export interface StartBatchAIAnalysisRequest {
+  productIds: number[];
+  skipIfAnalyzed: boolean;
+  chunkSize: number;
+}
+
+export interface AIBatchAnalysisProgress {
+  running: boolean;
+  status: "idle" | "running" | "paused" | "completed" | "failed";
+  batchId: string;
+  chunkSize: number;
+  totalProducts: number;
+  processedProducts: number;
+  completedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  currentChunk: number;
+  totalChunks: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  stoppedByBudget: boolean;
+  stopReason: string;
+  currentProductName: string;
+  remainingIds: number[];
+  startedAt: string;
+  updatedAt: string;
+  errorMessage: string;
+}
+
 interface AIAppBinding {
   GetAISettings: () => Promise<AISettings>;
   SaveAISettings: (cfg: AISettings) => Promise<AISettings>;
@@ -116,6 +145,9 @@ interface AIAppBinding {
   EstimateAICost: (productIds: number[]) => Promise<AICostEstimate>;
   AnalyzeProductWithAI: (productId: number) => Promise<AIAnalysisRecord>;
   AnalyzeProductsBatchWithAI: (req: AIBatchAnalysisRequest) => Promise<AIBatchAnalysisResult>;
+  StartBatchAIAnalysis: (req: StartBatchAIAnalysisRequest) => Promise<AIBatchAnalysisProgress>;
+  GetBatchAIAnalysisProgress: () => Promise<AIBatchAnalysisProgress>;
+  CancelBatchAIAnalysis: () => Promise<boolean>;
   GetLatestAIAnalysis: (productId: number) => Promise<AIAnalysisRecord | null>;
   ListProductAIAnalyses: (productId: number, limit: number) => Promise<AIAnalysisRecord[]>;
   ListRecentAIAnalyses: (limit: number) => Promise<AIAnalysisRecord[]>;
@@ -143,6 +175,12 @@ export const analyzeProductWithAI = (productId: number) =>
   getAIBinding().AnalyzeProductWithAI(productId);
 export const analyzeProductsBatchWithAI = (req: AIBatchAnalysisRequest) =>
   getAIBinding().AnalyzeProductsBatchWithAI(req);
+export const startBatchAIAnalysis = (req: StartBatchAIAnalysisRequest) =>
+  getAIBinding().StartBatchAIAnalysis(req);
+export const getBatchAIAnalysisProgress = () =>
+  getAIBinding().GetBatchAIAnalysisProgress();
+export const cancelBatchAIAnalysis = () =>
+  getAIBinding().CancelBatchAIAnalysis();
 export const getLatestAIAnalysis = (productId: number) =>
   getAIBinding().GetLatestAIAnalysis(productId);
 export const listProductAIAnalyses = (productId: number, limit = 15) =>

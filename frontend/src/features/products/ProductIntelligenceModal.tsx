@@ -8,11 +8,14 @@ import {
   getLatestProductScore,
   getProductDetail,
   getProductKeywords,
+  listCategories,
   listProductScoreHistory,
   scoreProduct,
+  setProductCategories,
   setProductKeywordExcluded,
   type BrandComparisonResult,
   type BusinessOpportunityBreakdown,
+  type CategoryWithCount,
   type ProductDetail,
   type ProductKeywordView,
   type ProductScoreResult,
@@ -78,6 +81,17 @@ function stockBadge(st: string): { label: string; tone: BadgeTone } {
   }
 }
 
+function catBrandStatusBadge(st: string | undefined): { label: string; tone: BadgeTone } {
+  switch (st) {
+    case "reviewed":
+      return { label: "دسته و برند: بررسی‌شده", tone: "success" };
+    case "needs_manual_review":
+      return { label: "دسته و برند: نیازمند بررسی دستی", tone: "warning" };
+    default:
+      return { label: "دسته و برند: بررسی‌نشده", tone: "neutral" };
+  }
+}
+
 export function ProductIntelligenceModal({
   productId,
   initialTab = "score",
@@ -86,6 +100,8 @@ export function ProductIntelligenceModal({
 }: ProductIntelligenceModalProps) {
   const { numeralStyle, theme, addToast } = useUI();
 
+  const [viewingProductId, setViewingProductId] = useState<number | null>(productId);
+  const [expandedMergedId, setExpandedMergedId] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [isLoading, setIsLoading] = useState(false);
   const [isActionBusy, setIsActionBusy] = useState(false);
@@ -96,22 +112,31 @@ export function ProductIntelligenceModal({
   const [trend, setTrend] = useState<ProductTrendAnalysis | null>(null);
   const [keywords, setKeywords] = useState<ProductKeywordView[]>([]);
   const [brands, setBrands] = useState<BrandComparisonResult | null>(null);
+  const [allCategories, setAllCategories] = useState<CategoryWithCount[]>([]);
+  const [isEditingCats, setIsEditingCats] = useState(false);
+  const [selectedCatIds, setSelectedCatIds] = useState<number[]>([]);
+  const [primaryCatId, setPrimaryCatId] = useState<number | null>(null);
+
+  const activeProductId = viewingProductId ?? productId;
 
   useEffect(() => {
+    setViewingProductId(productId);
+    setExpandedMergedId(null);
+    setIsEditingCats(false);
     setActiveTab(initialTab);
   }, [initialTab, productId]);
 
   const loadAll = useCallback(async () => {
-    if (!productId) return;
+    if (!activeProductId) return;
     setIsLoading(true);
     try {
       const [det, sc, hist, tr, kws, br] = await Promise.all([
-        getProductDetail(productId),
-        getLatestProductScore(productId),
-        listProductScoreHistory(productId, 20),
-        analyzeProductTrend(productId),
-        getProductKeywords(productId, true),
-        compareProductBrands(productId),
+        getProductDetail(activeProductId),
+        getLatestProductScore(activeProductId),
+        listProductScoreHistory(activeProductId, 20),
+        analyzeProductTrend(activeProductId),
+        getProductKeywords(activeProductId, true),
+        compareProductBrands(activeProductId),
       ]);
       setDetail(det);
       setLatestScore(sc);
@@ -128,19 +153,85 @@ export function ProductIntelligenceModal({
     } finally {
       setIsLoading(false);
     }
-  }, [productId, addToast]);
+  }, [activeProductId, addToast]);
 
   useEffect(() => {
-    if (productId) {
+    if (activeProductId) {
       loadAll();
     }
-  }, [productId, loadAll]);
+  }, [activeProductId, loadAll]);
 
-  const handleRecalculateScore = async () => {
-    if (!productId) return;
+  const openEditCategories = async () => {
+    if (!detail) return;
+    try {
+      const cats = await listCategories();
+      setAllCategories(cats);
+      const currentIds = (detail.categories ?? []).map((c) => c.categoryId);
+      if (currentIds.length === 0 && detail.product.categoryId) {
+        currentIds.push(detail.product.categoryId);
+      }
+      const primary =
+        (detail.categories ?? []).find((c) => c.isPrimary)?.categoryId ??
+        detail.product.categoryId ??
+        (currentIds[0] ?? null);
+      setSelectedCatIds(currentIds);
+      setPrimaryCatId(primary);
+      setIsEditingCats(true);
+    } catch (err: unknown) {
+      addToast({
+        title: "خطا در بارگذاری فهرست دسته‌بندی‌ها",
+        description: err instanceof Error ? err.message : "خطای نامشخص",
+        tone: "error",
+      });
+    }
+  };
+
+  const handleToggleProductCat = (catId: number) => {
+    setSelectedCatIds((prev) => {
+      if (prev.includes(catId)) {
+        const next = prev.filter((id) => id !== catId);
+        if (primaryCatId === catId) {
+          setPrimaryCatId(next[0] ?? null);
+        }
+        return next;
+      }
+      const next = [...prev, catId];
+      if (!primaryCatId) {
+        setPrimaryCatId(catId);
+      }
+      return next;
+    });
+  };
+
+  const handleSaveProductCategories = async () => {
+    if (!activeProductId) return;
     setIsActionBusy(true);
     try {
-      const res = await scoreProduct(productId);
+      await setProductCategories({
+        productId: activeProductId,
+        categoryIds: selectedCatIds,
+        primaryCategoryId: primaryCatId,
+      });
+      setIsEditingCats(false);
+      addToast({ title: "دسته‌بندی‌های محصول ذخیره شد", tone: "success" });
+      await loadAll();
+      onUpdated?.();
+    } catch (err: unknown) {
+      addToast({
+        title: "خطا در ذخیره دسته‌بندی‌های محصول",
+        description: err instanceof Error ? err.message : "خطای نامشخص",
+        tone: "error",
+      });
+    } finally {
+      setIsActionBusy(false);
+    }
+  };
+
+  const handleRecalculateScore = async () => {
+    if (!activeProductId) return;
+    setIsActionBusy(true);
+    try {
+      const res = await scoreProduct(activeProductId);
       setLatestScore(res);
       addToast({
         title:
@@ -164,10 +255,10 @@ export function ProductIntelligenceModal({
   };
 
   const handleReExtractKeywords = async () => {
-    if (!productId) return;
+    if (!activeProductId) return;
     setIsActionBusy(true);
     try {
-      const res = await extractProductKeywords(productId);
+      const res = await extractProductKeywords(activeProductId);
       addToast({
         title: `${formatNumber(res.extractedCount, numeralStyle)} کلمه کلیدی استخراج شد`,
         tone: "success",
@@ -186,9 +277,9 @@ export function ProductIntelligenceModal({
   };
 
   const handleToggleKeyword = async (kw: ProductKeywordView) => {
-    if (!productId) return;
+    if (!activeProductId) return;
     try {
-      await setProductKeywordExcluded(productId, kw.keywordId, !kw.isExcluded);
+      await setProductKeywordExcluded(activeProductId, kw.keywordId, !kw.isExcluded);
       await loadAll();
       onUpdated?.();
     } catch (err: unknown) {
@@ -201,10 +292,10 @@ export function ProductIntelligenceModal({
   };
 
   const handleAnalyzeBrands = async () => {
-    if (!productId) return;
+    if (!activeProductId) return;
     setIsActionBusy(true);
     try {
-      const res = await analyzeProductBrands(productId);
+      const res = await analyzeProductBrands(activeProductId);
       setBrands(res);
       addToast({
         title: `تحلیل ${formatNumber(res.totalBrands, numeralStyle)} برند مرتبط ذخیره شد`,
@@ -253,12 +344,14 @@ export function ProductIntelligenceModal({
     };
   }, [brands, theme]);
 
-  if (!productId) {
+  if (!productId || !activeProductId) {
     return null;
   }
 
   const biz = latestScore?.businessOpportunity ?? null;
   const bizTier = biz ? tierBadge(biz.tier) : null;
+  const catBrandBadge = catBrandStatusBadge(detail?.product.aiCatBrandStatus);
+  const mergedFromList = detail?.mergedFrom ?? [];
 
   return (
     <div
@@ -268,10 +361,25 @@ export function ProductIntelligenceModal({
     >
       <div className="w-full max-w-5xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 space-y-1.5">
+            {activeProductId !== productId && (
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewingProductId(productId);
+                    setActiveTab("overview");
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 hover:bg-teal-500/25 font-medium"
+                >
+                  ← بازگشت به محصول اصلی #{formatNumber(productId, numeralStyle)}
+                </button>
+                <span className="text-slate-500">در حال مشاهده پرونده محصول اولیه ادغام‌شده</span>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs text-slate-400">
-                #{formatNumber(productId, numeralStyle)}
+                #{formatNumber(activeProductId, numeralStyle)}
               </span>
               <h2 className="text-base font-bold truncate">
                 {detail?.product.name ?? "در حال بارگذاری پرونده محصول..."}
@@ -296,10 +404,48 @@ export function ProductIntelligenceModal({
                   )}
                 </>
               )}
+              {detail && (
+                <>
+                  <StatusBadge label={catBrandBadge.label} tone={catBrandBadge.tone} dot />
+                  {detail.product.isMerged ? (
+                    <StatusBadge
+                      label={
+                        detail.product.mergedIntoId
+                          ? `ادغام‌شده در #${formatNumber(detail.product.mergedIntoId, numeralStyle)}`
+                          : "محصول ادغام‌شده"
+                      }
+                      tone="warning"
+                      dot
+                    />
+                  ) : detail.mergeCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("overview")}
+                      className="inline-flex items-center"
+                      title="مشاهده فهرست محصولات اولیه ادغام‌شده"
+                    >
+                      <StatusBadge
+                        label={`حاصل ادغام ${formatNumber(detail.mergeCount, numeralStyle)} محصول اولیه`}
+                        tone="info"
+                        dot
+                      />
+                    </button>
+                  ) : (
+                    <StatusBadge label="بدون ادغام" tone="neutral" />
+                  )}
+                </>
+              )}
             </div>
             <div className="text-xs text-slate-500 flex flex-wrap gap-3">
               <span>برند: <strong>{detail?.product.brand || "نامشخص"}</strong></span>
-              <span>دسته: <strong>{detail?.categoryName || "بدون دسته‌بندی"}</strong></span>
+              <span>
+                دسته‌بندی:{" "}
+                <strong>
+                  {detail?.categories && detail.categories.length > 0
+                    ? detail.categories.map((c) => c.categoryName).join(" ، ")
+                    : detail?.categoryName || "بدون دسته‌بندی"}
+                </strong>
+              </span>
               <span>اطمینان داده: <strong>{formatNumber(latestScore?.dataConfidence ?? 0, numeralStyle)}٪</strong></span>
             </div>
           </div>
@@ -331,7 +477,14 @@ export function ProductIntelligenceModal({
               ["keywords", `کلمات کلیدی (${formatNumber(keywords.length, numeralStyle)})`],
               ["brands", `برندهای مرتبط (${formatNumber(brands?.totalBrands ?? 0, numeralStyle)})`],
               ["ai", "تحلیل هوشمند AI"],
-              ["overview", `مشخصات و منابع (${formatNumber(detail?.sources.length ?? 0, numeralStyle)})`],
+              [
+                "overview",
+                `مشخصات، منابع و ادغام (${formatNumber(detail?.sources.length ?? 0, numeralStyle)}${
+                  (detail?.mergeCount ?? 0) > 0
+                    ? ` • ${formatNumber(detail?.mergeCount ?? 0, numeralStyle)} ادغام`
+                    : ""
+                })`,
+              ],
               ["history", `تاریخچه امتیازها (${formatNumber(scoreHistory.length, numeralStyle)})`],
             ] as [DetailTab, string][]
           ).map(([id, label]) => (
@@ -715,11 +868,11 @@ export function ProductIntelligenceModal({
               </div>
             </div>
           ) : activeTab === "ai" ? (
-            <ProductAITab productId={productId} />
+            <ProductAITab productId={activeProductId} />
           ) : activeTab === "overview" ? (
             detail ? (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                     <div className="text-slate-500">کد خارجی محصول</div>
                     <div className="font-mono mt-1" dir="ltr">{detail.product.externalCode || "—"}</div>
@@ -729,8 +882,79 @@ export function ProductIntelligenceModal({
                     <div className="mt-1">{formatDateTime(detail.product.firstImportedAt, numeralStyle)}</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <div className="text-slate-500">وضعیت پردازش</div>
+                    <div className="text-slate-500">وضعیت پردازش بازار</div>
                     <div className="font-semibold mt-1">{detail.product.processingStatus}</div>
+                  </div>
+
+                  {/* وضعیت مستقل بررسی دسته‌بندی و برند */}
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="text-slate-500">وضعیت بررسی دسته‌بندی و برند (AI)</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge label={catBrandBadge.label} tone={catBrandBadge.tone} dot />
+                      {detail.product.aiCatBrandConfidence !== null && (
+                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          اطمینان: {formatNumber(Math.round(detail.product.aiCatBrandConfidence), numeralStyle)}٪
+                        </span>
+                      )}
+                    </div>
+                    {detail.product.aiCatBrandReviewedAt && (
+                      <div className="text-[10px] text-slate-500">
+                        زمان بررسی: {formatDateTime(detail.product.aiCatBrandReviewedAt, numeralStyle)}
+                      </div>
+                    )}
+                    {detail.product.aiCatBrandNote && (
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {detail.product.aiCatBrandNote}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* وضعیت مستقل ادغام محصول */}
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 sm:col-span-2">
+                    <div className="text-slate-500">وضعیت ادغام محصول (مستقل از دسته‌بندی)</div>
+                    {detail.product.isMerged ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <StatusBadge label="این رکورد یک محصول اولیه ادغام‌شده است" tone="warning" dot />
+                          {detail.mergedIntoProduct && (
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                              ادغام‌شده درون محصول نهایی:{" "}
+                              <strong>
+                                #{formatNumber(detail.mergedIntoProduct.id, numeralStyle)} —{" "}
+                                {detail.mergedIntoProduct.name}
+                              </strong>
+                            </div>
+                          )}
+                        </div>
+                        {detail.mergedIntoProduct && (
+                          <button
+                            type="button"
+                            onClick={() => setViewingProductId(detail.mergedIntoProduct!.id)}
+                            className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-medium"
+                          >
+                            مشاهده پرونده محصول نهایی
+                          </button>
+                        )}
+                      </div>
+                    ) : detail.mergeCount > 0 ? (
+                      <div className="space-y-1">
+                        <StatusBadge
+                          label={`محصول نهایی حاصل ادغام ${formatNumber(detail.mergeCount, numeralStyle)} محصول اولیه`}
+                          tone="info"
+                          dot
+                        />
+                        <div className="text-[11px] text-slate-500">
+                          اطلاعات و سوابق کامل تمامی محصولات اولیه در پایین همین بخش قابل بررسی و ردیابی است.
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <StatusBadge label="محصول مستقل (بدون ادغام)" tone="neutral" />
+                        <span className="text-[11px] text-slate-500">
+                          هیچ محصول دیگری در این رکورد ادغام نشده است.
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -740,6 +964,104 @@ export function ProductIntelligenceModal({
                   </div>
                 )}
 
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold">
+                      دسته‌بندی‌های محصول ({formatNumber(detail.categories?.length ?? 0, numeralStyle)})
+                    </div>
+                    {!detail.product.isMerged && !isEditingCats && (
+                      <button
+                        type="button"
+                        onClick={openEditCategories}
+                        className="px-2.5 py-1 rounded-lg border border-teal-500/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 text-[11px]"
+                      >
+                        ویرایش چنددسته‌ای
+                      </button>
+                    )}
+                  </div>
+
+                  {!isEditingCats ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {detail.categories && detail.categories.length > 0 ? (
+                          detail.categories.map((cat) => (
+                            <StatusBadge
+                              key={cat.categoryId}
+                              label={cat.isPrimary ? `${cat.categoryName} (اصلی)` : cat.categoryName}
+                              tone={cat.isPrimary ? "success" : "info"}
+                            />
+                          ))
+                        ) : (
+                          <span className="text-slate-500">هیچ دسته‌بندی تأییدشده‌ای ثبت نشده است.</span>
+                        )}
+                      </div>
+                      {detail.product.rawImportCategory && (
+                        <div className="text-[11px] text-slate-500">
+                          مقدار خام دسته‌بندی در فایل ورودی:{" "}
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            {detail.product.rawImportCategory}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3 pt-1">
+                      <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                        {allCategories
+                          .filter((c) => c.status !== "inactive")
+                          .map((cat) => {
+                            const checked = selectedCatIds.includes(cat.id);
+                            return (
+                              <div
+                                key={cat.id}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                              >
+                                <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => handleToggleProductCat(cat.id)}
+                                  />
+                                  <span className="truncate">{cat.name}</span>
+                                </label>
+                                {checked && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPrimaryCatId(cat.id)}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                      primaryCatId === cat.id
+                                        ? "bg-teal-600 text-white"
+                                        : "border border-slate-300 dark:border-slate-600 text-slate-500"
+                                    }`}
+                                  >
+                                    {primaryCatId === cat.id ? "اصلی" : "انتخاب اصلی"}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isActionBusy}
+                          onClick={handleSaveProductCategories}
+                          className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-medium disabled:opacity-40"
+                        >
+                          ذخیره دسته‌بندی‌ها
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingCats(false)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px]"
+                        >
+                          انصراف
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                   <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 font-bold">
                     منابع ثبت‌شده محصول ({formatNumber(detail.sources.length, numeralStyle)})
@@ -747,7 +1069,8 @@ export function ProductIntelligenceModal({
                   <table className="w-full text-right border-collapse">
                     <thead className="bg-slate-50/70 dark:bg-slate-950/40 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                       <tr>
-                        <th className="px-3 py-2">سایت منبع</th>
+                        <th className="px-3 py-2">سایت منبع و لینک</th>
+                        <th className="px-3 py-2">منشأ رکورد</th>
                         <th className="px-3 py-2">قیمت خرید</th>
                         <th className="px-3 py-2">قیمت فروش</th>
                         <th className="px-3 py-2">موجودی</th>
@@ -756,9 +1079,38 @@ export function ProductIntelligenceModal({
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                       {detail.sources.map((src) => {
                         const st = stockBadge(src.stockStatus);
+                        const fromMerged =
+                          src.originalProductId !== null && src.originalProductId !== detail.product.id;
                         return (
                           <tr key={src.id}>
-                            <td className="px-3 py-2 font-mono" dir="ltr">{src.sourceSite || "—"}</td>
+                            <td className="px-3 py-2">
+                              <div className="font-mono" dir="ltr">
+                                {src.sourceSite || "—"}
+                                {src.sourceProductId ? ` (${src.sourceProductId})` : ""}
+                              </div>
+                              {src.sourceUrl && (
+                                <div
+                                  className="text-[10px] font-mono text-slate-400 truncate max-w-xs"
+                                  dir="ltr"
+                                  title={src.sourceUrl}
+                                >
+                                  {src.sourceUrl}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              {fromMerged ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedMergedId(src.originalProductId)}
+                                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[11px] hover:bg-sky-500/25"
+                                >
+                                  از محصول اولیه #{formatNumber(src.originalProductId, numeralStyle)}
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-500">محصول اصلی</span>
+                              )}
+                            </td>
                             <td className="px-3 py-2">{formatToman(src.buyPrice, numeralStyle)}</td>
                             <td className="px-3 py-2 font-semibold">{formatToman(src.sellPrice, numeralStyle)}</td>
                             <td className="px-3 py-2">
@@ -770,6 +1122,149 @@ export function ProductIntelligenceModal({
                     </tbody>
                   </table>
                 </div>
+
+                {/* فهرست و مشخصات کامل محصولات اولیه ادغام‌شده */}
+                {mergedFromList.length > 0 && (
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 overflow-hidden">
+                    <div className="px-4 py-3 border-b border-sky-500/20 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-bold text-sky-800 dark:text-sky-200">
+                          فهرست محصولات اولیه ادغام‌شده ({formatNumber(mergedFromList.length, numeralStyle)} محصول)
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          مشخصات کامل این محصولات اولیه برای پیگیری و بازبینی حفظ شده است.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-sky-500/15">
+                      {mergedFromList.map((m) => {
+                        const isExpanded = expandedMergedId === m.product.id;
+                        return (
+                          <div key={m.product.id} className="p-3.5 bg-white/70 dark:bg-slate-900/70 space-y-2.5">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-[11px] text-slate-500">
+                                    #{formatNumber(m.product.id, numeralStyle)}
+                                  </span>
+                                  <span className="font-bold text-slate-900 dark:text-slate-100">
+                                    {m.product.name}
+                                  </span>
+                                  {m.historyId && (
+                                    <StatusBadge
+                                      label={`سابقه ادغام #${formatNumber(m.historyId, numeralStyle)}`}
+                                      tone="info"
+                                    />
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
+                                  <span>برند: <strong>{m.product.brand || "نامشخص"}</strong></span>
+                                  <span>دسته اولیه: <strong>{m.categoryName || "بدون دسته"}</strong></span>
+                                  {m.product.externalCode && (
+                                    <span dir="ltr">کد: {m.product.externalCode}</span>
+                                  )}
+                                  {m.mergedAt && (
+                                    <span>تاریخ ادغام: {formatDateTime(m.mergedAt, numeralStyle)}</span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedMergedId(isExpanded ? null : m.product.id)
+                                  }
+                                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
+                                >
+                                  {isExpanded ? "بستن مشخصات" : "مشاهده مشخصات و منابع"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setViewingProductId(m.product.id);
+                                    setActiveTab("overview");
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-medium"
+                                >
+                                  پرونده کامل
+                                </button>
+                              </div>
+                            </div>
+
+                            {isExpanded && (
+                              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-[11px]">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                                    <span className="text-slate-500">اولین ورود:</span>{" "}
+                                    <strong>{formatDateTime(m.product.firstImportedAt, numeralStyle)}</strong>
+                                  </div>
+                                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                                    <span className="text-slate-500">وضعیت دسته/برند:</span>{" "}
+                                    <strong>{catBrandStatusBadge(m.product.aiCatBrandStatus).label}</strong>
+                                  </div>
+                                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                                    <span className="text-slate-500">یادداشت ادغام:</span>{" "}
+                                    <strong>{m.mergeNote || "—"}</strong>
+                                  </div>
+                                </div>
+
+                                {m.product.description && (
+                                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 leading-5">
+                                    <span className="text-slate-500 font-semibold">توضیحات محصول اولیه: </span>
+                                    {m.product.description}
+                                  </div>
+                                )}
+
+                                {m.sources.length > 0 && (
+                                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+                                    <table className="w-full text-right border-collapse">
+                                      <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                                        <tr>
+                                          <th className="px-2.5 py-1.5">سایت / لینک</th>
+                                          <th className="px-2.5 py-1.5">قیمت خرید</th>
+                                          <th className="px-2.5 py-1.5">قیمت فروش</th>
+                                          <th className="px-2.5 py-1.5">موجودی</th>
+                                          <th className="px-2.5 py-1.5">کلمات خام</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                                        {m.sources.map((src) => {
+                                          const st = stockBadge(src.stockStatus);
+                                          return (
+                                            <tr key={src.id}>
+                                              <td className="px-2.5 py-1.5">
+                                                <div className="font-mono" dir="ltr">{src.sourceSite || "—"}</div>
+                                                {src.sourceUrl && (
+                                                  <div className="text-[10px] font-mono text-slate-400 truncate max-w-[200px]" dir="ltr" title={src.sourceUrl}>
+                                                    {src.sourceUrl}
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="px-2.5 py-1.5">{formatToman(src.buyPrice, numeralStyle)}</td>
+                                              <td className="px-2.5 py-1.5 font-semibold">{formatToman(src.sellPrice, numeralStyle)}</td>
+                                              <td className="px-2.5 py-1.5">
+                                                <StatusBadge label={st.label} tone={st.tone} />
+                                              </td>
+                                              <td className="px-2.5 py-1.5 text-slate-500 max-w-[180px] truncate" title={src.rawKeywords}>
+                                                {src.rawKeywords || "—"}
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : null
           ) : (

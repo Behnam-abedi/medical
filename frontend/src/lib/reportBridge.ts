@@ -77,6 +77,7 @@ export interface ExportReportRequest {
   reportId: number;
   format: "xlsx" | "html";
   outputPath: string;
+  calendarMode?: "jalali" | "gregorian";
 }
 
 export interface ExportReportResult {

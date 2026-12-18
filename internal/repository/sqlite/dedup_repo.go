@@ -283,10 +283,12 @@ func (r *DedupRepository) ApproveMerge(ctx context.Context, req product.ApproveM
 			return fmt.Errorf("خطا در ساخت Snapshot ادغام: %w", err)
 		}
 
-		// انتقال تمام منابع محصول ادغام‌شونده به محصول اصلی
+		// انتقال تمام منابع محصول ادغام‌شونده به محصول اصلی با حفظ شناسه محصول اولیه
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE product_sources
-			SET product_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+			SET original_product_id = COALESCE(original_product_id, product_id),
+			    product_id = ?,
+			    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 			WHERE product_id = ?
 		`, req.PrimaryProductID, req.MergedProductID); err != nil {
 			return fmt.Errorf("خطا در انتقال منابع محصول: %w", err)

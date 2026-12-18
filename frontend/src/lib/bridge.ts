@@ -215,6 +215,39 @@ export interface ProductTrendAnalysis {
   analyzedAt: string;
 }
 
+export interface AdvancedFilterPayload {
+  brand: string;
+  categoryId: number | null;
+  uncategorizedOnly: boolean;
+  processingStatus: string;
+  stockStatus: string;
+  priceFilter: string;
+  trendDirection: string;
+  seasonalityStatus: string;
+  competition: string;
+  purchaseIntent: string;
+  minDemandScore: number | null;
+  maxDemandScore: number | null;
+  minBusinessScore: number | null;
+  maxBusinessScore: number | null;
+  minConfidence: number | null;
+  maxConfidence: number | null;
+  minDataCoverage: number | null;
+  maxDataCoverage: number | null;
+  minSearchVolume: number | null;
+  maxSearchVolume: number | null;
+  minQoqGrowth: number | null;
+  maxQoqGrowth: number | null;
+  minYoyGrowth: number | null;
+  maxYoyGrowth: number | null;
+  minStabilityScore: number | null;
+  maxStabilityScore: number | null;
+  minRelatedKeywordsWithData: number | null;
+  maxRelatedKeywordsWithData: number | null;
+  onlyIncompleteData: boolean;
+  onlyWithErrors: boolean;
+}
+
 export interface TrendOverviewQuery {
   search: string;
   trendDirection: string;
@@ -224,6 +257,7 @@ export interface TrendOverviewQuery {
   onlyWithData: boolean;
   sortBy: string;
   limit: number;
+  advancedFilter?: AdvancedFilterPayload | null;
 }
 
 export interface TrendOverviewResult {
@@ -409,6 +443,7 @@ export interface KeywordListQuery {
   sortDir: "asc" | "desc";
   page: number;
   pageSize: number;
+  advancedFilter?: AdvancedFilterPayload | null;
 }
 
 export interface ProductKeywordView {
@@ -624,6 +659,58 @@ export interface MarketDataImportResult {
   durationMs: number;
 }
 
+export type ExternalBundleSlot =
+  | "products"
+  | "product_keywords"
+  | "central_keywords"
+  | "monthly_metrics";
+
+export interface ExternalBundleFileCheck {
+  filePath: string;
+  fileName: string;
+  detectedType: ExternalBundleSlot | "unknown";
+  headers: string[];
+  rowCount: number;
+}
+
+export interface ExternalBundleImportRequest {
+  productsFilePath: string;
+  productKeywordsFilePath: string;
+  centralKeywordsFilePath: string;
+  monthlyMetricsFilePath: string;
+  providerName: string;
+  geoScope: string;
+  productMatchMode: "match_or_create" | "always_create" | "match_only";
+  includeUnconnectedCentralKeywords: boolean;
+  autoCalculateScores: boolean;
+  scopeSummary: string;
+}
+
+export interface ExternalBundleImportResult {
+  snapshotId: number;
+  importBatchId?: number;
+  providerName: string;
+  geoScope: string;
+  productMatchMode: string;
+  createdProducts: number;
+  matchedExistingProducts: number;
+  skippedProducts: number;
+  createdCategories: number;
+  totalKeywordsUpserted: number;
+  createdNewKeywords: number;
+  matchedExistingKeywords: number;
+  productKeywordLinksSaved: number;
+  unmatchedLinkRows: number;
+  keywordMetricsSaved: number;
+  dataAvailableMetrics: number;
+  noDataMetrics: number;
+  monthlyVolumePointsSaved: number;
+  scoredProducts: number;
+  insufficientScoreProducts: number;
+  warnings: string[];
+  durationMs: number;
+}
+
 export interface ColumnMapping {
   name: number;
   brand: number;
@@ -659,6 +746,7 @@ export interface ImportRequest {
 }
 
 export interface ImportBatchResult {
+  importBatchId?: number | null;
   totalRows: number;
   importedCount: number;
   skippedEmptyNameCount: number;
@@ -668,28 +756,66 @@ export interface ImportBatchResult {
   durationMs: number;
 }
 
+export interface ImportBatchRecord {
+  id: number;
+  fileName: string;
+  sheetName: string;
+  defaultSourceSite: string;
+  totalRows: number;
+  importedCount: number;
+  skippedEmptyNameCount: number;
+  createdCategoriesCount: number;
+  activeProductsCount: number;
+  createdAt: string;
+}
+
+export interface DeleteImportBatchResult {
+  batchId: number;
+  fileName: string;
+  deletedProducts: number;
+  deletedCategories: number;
+  deletedKeywords: number;
+  deletedJobs: number;
+  message: string;
+}
+
+export interface DeleteProductsBatchResult {
+  requestedCount: number;
+  deletedCount: number;
+  message: string;
+}
+
 export interface ProductListQuery {
   search: string;
   brand: string;
   categoryId: number | null;
+  importBatchId?: number | null;
   uncategorizedOnly: boolean;
   processingStatus: string;
   stockStatus: string;
   priceFilter: string;
   trendDirection: string;
+  seasonalityStatus?: string;
   competition: string;
+  purchaseIntent?: string;
   minDemandScore: number | null;
   maxDemandScore: number | null;
   minBusinessScore: number | null;
   maxBusinessScore: number | null;
   minConfidence: number | null;
   maxConfidence: number | null;
+  minDataCoverage?: number | null;
+  maxDataCoverage?: number | null;
   minSearchVolume: number | null;
   maxSearchVolume: number | null;
   minQoqGrowth: number | null;
   maxQoqGrowth: number | null;
   minYoyGrowth: number | null;
   maxYoyGrowth: number | null;
+  minStabilityScore?: number | null;
+  maxStabilityScore?: number | null;
+  minRelatedKeywordsWithData?: number | null;
+  maxRelatedKeywordsWithData?: number | null;
   onlyIncompleteData: boolean;
   onlyWithErrors: boolean;
   sortBy: string;
@@ -737,6 +863,7 @@ export interface ProductListResult {
 export interface ProductSource {
   id: number;
   productId: number;
+  originalProductId: number | null;
   sourceSite: string;
   sourceUrl: string;
   sourceProductId: string;
@@ -748,29 +875,67 @@ export interface ProductSource {
   updatedAt: string;
 }
 
+export interface ProductCategoryLink {
+  categoryId: number;
+  categoryName: string;
+  slug: string;
+  status: string;
+  isPrimary: boolean;
+  confidence: number | null;
+  sourceType: string;
+}
+
 export interface ProductRecord {
   id: number;
   externalCode: string;
   name: string;
   normalizedName: string;
   brand: string;
+  brandId?: number | null;
   categoryId: number | null;
   suggestedCategoryId: number | null;
+  rawImportCategory?: string;
   description: string;
   processingStatus: string;
   isMerged: boolean;
   mergedIntoId: number | null;
+  importBatchId?: number | null;
+  aiCatBrandStatus: string;
+  aiCatBrandConfidence: number | null;
+  aiCatBrandNote: string;
+  aiCatBrandReviewedAt: string | null;
   firstImportedAt: string;
   lastProcessedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+export interface MergedSourceProduct {
+  product: ProductRecord;
+  categoryName: string;
+  historyId: number | null;
+  mergedAt: string | null;
+  mergeNote: string;
+  sources: ProductSource[];
+}
+
 export interface ProductDetail {
   product: ProductRecord;
   categoryName: string;
+  categories?: ProductCategoryLink[];
   sources: ProductSource[];
+  mergeCount: number;
+  mergedFrom: MergedSourceProduct[];
+  mergedIntoProduct: {
+    id: number;
+    name: string;
+    brand: string;
+    categoryId: number | null;
+    categoryName: string;
+  } | null;
 }
+
+export type CategoryStatus = "suggested" | "confirmed" | "inactive";
 
 export interface CategoryWithCount {
   id: number;
@@ -779,6 +944,7 @@ export interface CategoryWithCount {
   parentId: number | null;
   parentName: string;
   sourceType: string;
+  status: CategoryStatus;
   isConfirmed: boolean;
   productCount: number;
   createdAt: string;
@@ -804,6 +970,7 @@ export interface ExportRequest {
   columns: string[];
   query: ProductListQuery;
   outputPath: string;
+  calendarMode?: "jalali" | "gregorian";
 }
 
 export interface ExportResult {
@@ -825,10 +992,88 @@ export interface UpdateCategoryInput {
   id: number;
   name: string;
   parentId: number | null;
+  status?: CategoryStatus;
+}
+
+export interface BulkDeleteCategoriesResult {
+  requestedCount: number;
+  deletedCount: number;
+  message: string;
+}
+
+export interface BulkUpdateCategoryStatusRequest {
+  categoryIds: number[];
+  status: CategoryStatus;
+}
+
+export interface ExtractImportCategoriesResult {
+  foundUniqueCount: number;
+  createdSuggestedCount: number;
+  alreadyExistingCount: number;
+  suggestedCategories: CategoryWithCount[];
+  message: string;
+}
+
+export interface SetProductCategoriesRequest {
+  productId: number;
+  categoryIds: number[];
+  primaryCategoryId: number | null;
+}
+
+export type BrandMasterStatus = "suggested" | "confirmed" | "inactive";
+
+export interface BrandRecord {
+  id: number;
+  name: string;
+  nameFa: string;
+  slug: string;
+  aliases: string[];
+  sourceType: string;
+  status: BrandMasterStatus;
+  productCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateBrandInput {
+  name: string;
+  nameFa: string;
+  aliases: string[];
+  sourceType?: string;
+  status?: BrandMasterStatus;
+}
+
+export interface UpdateBrandInput {
+  id: number;
+  name: string;
+  nameFa: string;
+  aliases: string[];
+  status?: BrandMasterStatus;
+}
+
+export interface BulkUpdateBrandStatusRequest {
+  brandIds: number[];
+  status: BrandMasterStatus;
+}
+
+export interface BulkDeleteBrandsResult {
+  requestedCount: number;
+  deletedCount: number;
+  message: string;
+}
+
+export interface AssignBrandRequest {
+  productIds: number[];
+  brandId: number | null;
 }
 
 export interface AssignCategoryRequest {
   productIds: number[];
+  categoryId: number | null;
+}
+
+export interface AssignCategoryByFilterRequest {
+  query: ProductListQuery;
   categoryId: number | null;
 }
 
@@ -1189,6 +1434,9 @@ interface WailsAppBinding {
   ImportGoogleTrendsCSV: (req: TrendsCSVImportRequest) => Promise<MarketDataImportResult>;
   ImportSearchConsoleFile: (req: SearchConsoleImportRequest) => Promise<MarketDataImportResult>;
   FetchGoogleAdsKeywords: (req: GoogleAdsFetchRequest) => Promise<MarketDataImportResult>;
+  SelectExternalBundleFile: (slot: string) => Promise<string>;
+  CheckExternalBundleFile: (filePath: string) => Promise<ExternalBundleFileCheck>;
+  ImportExternalBundle: (req: ExternalBundleImportRequest) => Promise<ExternalBundleImportResult>;
   ListDataSnapshots: (limit: number) => Promise<DataSnapshotRecord[]>;
   CompareDataSnapshots: (oldId: number, newId: number, limit: number) => Promise<SnapshotComparisonResult>;
   GetKeywordMetricHistory: (keywordId: number, limit: number) => Promise<KeywordMetricHistoryView[]>;
@@ -1204,7 +1452,12 @@ interface WailsAppBinding {
   SelectImportFile: () => Promise<string>;
   InspectImportFile: (filePath: string, sheetName: string) => Promise<FileInspectResult>;
   ImportProductsFile: (req: ImportRequest) => Promise<ImportBatchResult>;
+  ListImportBatches: (limit: number) => Promise<ImportBatchRecord[]>;
+  DeleteImportBatch: (batchId: number) => Promise<DeleteImportBatchResult>;
+  DeleteProducts: (productIds: number[]) => Promise<DeleteProductsBatchResult>;
+  DeleteProductsByFilter: (query: ProductListQuery) => Promise<DeleteProductsBatchResult>;
   ListProducts: (query: ProductListQuery) => Promise<ProductListResult>;
+  ListProductIDsByQuery: (query: ProductListQuery) => Promise<number[]>;
   GetProductFilterOptions: () => Promise<FilterOptions>;
   GetProductDetail: (id: number) => Promise<ProductDetail>;
   GetExportColumns: () => Promise<ExportColumnSpec[]>;
@@ -1214,8 +1467,20 @@ interface WailsAppBinding {
   CreateCategory: (input: CreateCategoryInput) => Promise<CategoryWithCount>;
   UpdateCategory: (input: UpdateCategoryInput) => Promise<CategoryWithCount>;
   DeleteCategory: (id: number) => Promise<void>;
+  DeleteCategoriesBatch: (ids: number[]) => Promise<BulkDeleteCategoriesResult>;
+  UpdateCategoriesStatusBatch: (req: BulkUpdateCategoryStatusRequest) => Promise<number>;
+  ExtractImportCategories: (importBatchId: number | null) => Promise<ExtractImportCategoriesResult>;
+  SetProductCategories: (req: SetProductCategoriesRequest) => Promise<void>;
+  ListBrands: () => Promise<BrandRecord[]>;
+  CreateBrand: (input: CreateBrandInput) => Promise<BrandRecord>;
+  UpdateBrand: (input: UpdateBrandInput) => Promise<BrandRecord>;
+  DeleteBrand: (id: number) => Promise<void>;
+  DeleteBrandsBatch: (ids: number[]) => Promise<BulkDeleteBrandsResult>;
+  UpdateBrandsStatusBatch: (req: BulkUpdateBrandStatusRequest) => Promise<number>;
+  AssignProductsBrand: (req: AssignBrandRequest) => Promise<number>;
   SeedStandardMedicalCategories: () => Promise<number>;
   AssignProductsCategory: (req: AssignCategoryRequest) => Promise<number>;
+  AssignProductsCategoryByFilter: (req: AssignCategoryByFilterRequest) => Promise<number>;
   ScanDuplicateCandidates: (opts: DedupScanOptions) => Promise<DedupScanResult>;
   ListMergeCandidates: (page: number, pageSize: number) => Promise<MergeCandidateListResult>;
   ApproveMerge: (req: ApproveMergeRequest) => Promise<MergeHistoryView>;
@@ -1348,6 +1613,12 @@ export const importSearchConsoleFile = (req: SearchConsoleImportRequest) =>
   getBinding().ImportSearchConsoleFile(req);
 export const fetchGoogleAdsKeywords = (req: GoogleAdsFetchRequest) =>
   getBinding().FetchGoogleAdsKeywords(req);
+export const selectExternalBundleFile = (slot: ExternalBundleSlot) =>
+  getBinding().SelectExternalBundleFile(slot);
+export const checkExternalBundleFile = (filePath: string) =>
+  getBinding().CheckExternalBundleFile(filePath);
+export const importExternalBundle = (req: ExternalBundleImportRequest) =>
+  getBinding().ImportExternalBundle(req);
 export const listDataSnapshots = (limit = 50) =>
   getBinding().ListDataSnapshots(limit);
 export const compareDataSnapshots = (oldId: number, newId: number, limit = 200) =>
@@ -1381,8 +1652,18 @@ export const inspectImportFile = (filePath: string, sheetName = "") =>
   getBinding().InspectImportFile(filePath, sheetName);
 export const importProductsFile = (req: ImportRequest) =>
   getBinding().ImportProductsFile(req);
+export const listImportBatches = (limit = 100) =>
+  getBinding().ListImportBatches(limit);
+export const deleteImportBatch = (batchId: number) =>
+  getBinding().DeleteImportBatch(batchId);
+export const deleteProducts = (productIds: number[]) =>
+  getBinding().DeleteProducts(productIds);
+export const deleteProductsByFilter = (query: ProductListQuery) =>
+  getBinding().DeleteProductsByFilter(query);
 export const listProducts = (query: ProductListQuery) =>
   getBinding().ListProducts(query);
+export const listFilteredProductIds = (query: ProductListQuery) =>
+  getBinding().ListProductIDsByQuery(query);
 export const getProductFilterOptions = () => getBinding().GetProductFilterOptions();
 export const getProductDetail = (id: number) => getBinding().GetProductDetail(id);
 export const getExportColumns = () => getBinding().GetExportColumns();
@@ -1396,10 +1677,29 @@ export const createCategory = (input: CreateCategoryInput) =>
 export const updateCategory = (input: UpdateCategoryInput) =>
   getBinding().UpdateCategory(input);
 export const deleteCategory = (id: number) => getBinding().DeleteCategory(id);
+export const deleteCategoriesBatch = (ids: number[]) =>
+  getBinding().DeleteCategoriesBatch(ids);
+export const updateCategoriesStatusBatch = (req: BulkUpdateCategoryStatusRequest) =>
+  getBinding().UpdateCategoriesStatusBatch(req);
+export const extractImportCategories = (importBatchId: number | null = null) =>
+  getBinding().ExtractImportCategories(importBatchId);
+export const setProductCategories = (req: SetProductCategoriesRequest) =>
+  getBinding().SetProductCategories(req);
+export const listBrands = () => getBinding().ListBrands();
+export const createBrand = (input: CreateBrandInput) => getBinding().CreateBrand(input);
+export const updateBrand = (input: UpdateBrandInput) => getBinding().UpdateBrand(input);
+export const deleteBrand = (id: number) => getBinding().DeleteBrand(id);
+export const deleteBrandsBatch = (ids: number[]) => getBinding().DeleteBrandsBatch(ids);
+export const updateBrandsStatusBatch = (req: BulkUpdateBrandStatusRequest) =>
+  getBinding().UpdateBrandsStatusBatch(req);
+export const assignProductsBrand = (req: AssignBrandRequest) =>
+  getBinding().AssignProductsBrand(req);
 export const seedStandardMedicalCategories = () =>
   getBinding().SeedStandardMedicalCategories();
 export const assignProductsCategory = (req: AssignCategoryRequest) =>
   getBinding().AssignProductsCategory(req);
+export const assignProductsCategoryByFilter = (req: AssignCategoryByFilterRequest) =>
+  getBinding().AssignProductsCategoryByFilter(req);
 export const scanDuplicateCandidates = (opts: DedupScanOptions) =>
   getBinding().ScanDuplicateCandidates(opts);
 export const listMergeCandidates = (page: number, pageSize: number) =>

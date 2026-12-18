@@ -180,11 +180,14 @@ func (s *ReportService) ExportReport(ctx context.Context, req domainreport.Expor
 		outPath = filepath.Join(s.exportsDir, fmt.Sprintf("medmarket_monthly_report_%s_%s.%s", rec.ReportMonth, ts, format))
 	}
 
+	calendarMode := NormalizeCalendarMode(req.CalendarMode)
+	formattedRec := prepareReportForExportCalendar(*rec, calendarMode)
+
 	var res domainreport.ExportReportResult
 	if format == "html" {
-		res, err = exportReportToPrintableHTML(*rec, outPath)
+		res, err = exportReportToPrintableHTML(formattedRec, outPath)
 	} else {
-		res, err = exportReportToExcel(*rec, outPath)
+		res, err = exportReportToExcel(formattedRec, outPath)
 	}
 	if err != nil {
 		return domainreport.ExportReportResult{}, err
@@ -237,4 +240,35 @@ func buildReportDelta(prev *domainreport.MonthlyReportSummary, cur domainreport.
 		prev.ID, prev.ReportMonth, scoredDelta, risingDelta, oppDelta,
 	)
 	return delta
+}
+
+// prepareReportForExportCalendar رونوشتی از رکورد گزارش با فرمت تاریخ/ماه مطابق تقویم انتخاب‌شده می‌سازد (بدون تغییر در دیتابیس).
+func prepareReportForExportCalendar(rec domainreport.MonthlyReportRecord, calendarMode string) domainreport.MonthlyReportRecord {
+	mode := NormalizeCalendarMode(calendarMode)
+	rawReportMonth := rec.ReportMonth
+	formattedReportMonth := FormatYearMonthForCalendar(rawReportMonth, mode)
+	rec.ReportMonth = formattedReportMonth
+	if rawReportMonth != "" && formattedReportMonth != "" && strings.Contains(rec.Title, rawReportMonth) {
+		rec.Title = strings.ReplaceAll(rec.Title, rawReportMonth, formattedReportMonth)
+	}
+	rec.GeneratedAt = FormatDateTimeForCalendar(rec.GeneratedAt, mode)
+
+	if rec.Comparison.PreviousReportMonth != "" {
+		rawPrev := rec.Comparison.PreviousReportMonth
+		formattedPrev := FormatYearMonthForCalendar(rawPrev, mode)
+		rec.Comparison.PreviousReportMonth = formattedPrev
+		if strings.Contains(rec.Comparison.Note, rawPrev) {
+			rec.Comparison.Note = strings.ReplaceAll(rec.Comparison.Note, rawPrev, formattedPrev)
+		}
+	}
+
+	if len(rec.AIHighlights) > 0 {
+		highlights := make([]domainai.AnalysisRecord, len(rec.AIHighlights))
+		copy(highlights, rec.AIHighlights)
+		for i := range highlights {
+			highlights[i].CreatedAt = FormatDateTimeForCalendar(highlights[i].CreatedAt, mode)
+		}
+		rec.AIHighlights = highlights
+	}
+	return rec
 }

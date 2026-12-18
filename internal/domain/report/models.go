@@ -87,9 +87,10 @@ type GenerateMonthlyReportRequest struct {
 
 // ExportReportRequest ورودی خروجی گرفتن از یک گزارش ماهانه به Excel یا گزارش چاپی HTML/PDF.
 type ExportReportRequest struct {
-	ReportID   int64  `json:"reportId"`
-	Format     string `json:"format"` // xlsx | html
-	OutputPath string `json:"outputPath"`
+	ReportID     int64  `json:"reportId"`
+	Format       string `json:"format"` // xlsx | html
+	OutputPath   string `json:"outputPath"`
+	CalendarMode string `json:"calendarMode"` // jalali | gregorian
 }
 
 // ExportReportResult نتیجه خروجی فایل گزارش ماهانه.

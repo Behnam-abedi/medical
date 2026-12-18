@@ -18,6 +18,11 @@ export function Header({ coreConnected, isPinging, onPing }: HeaderProps) {
     toggleTheme,
     numeralStyle,
     toggleNumeralStyle,
+    calendarMode,
+    toggleCalendarMode,
+    proxyConfig,
+    isTogglingProxy,
+    toggleProxyEnabled,
   } = useUI();
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -90,6 +95,45 @@ export function Header({ coreConnected, isPinging, onPing }: HeaderProps) {
           dot
         />
 
+        {/* وضعیت و کنترل پروکسی در هدر */}
+        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+          <button
+            type="button"
+            disabled={isTogglingProxy}
+            onClick={() => void toggleProxyEnabled()}
+            title={
+              proxyConfig?.enabled
+                ? `پروکسی فعال است (${proxyConfig.protocol.toUpperCase()} — ${proxyConfig.host}:${proxyConfig.port}). برای خاموش کردن سریع کلیک کنید.`
+                : "پروکسی خاموش است. برای روشن کردن سریع کلیک کنید."
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+              proxyConfig?.enabled
+                ? "text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                proxyConfig?.enabled ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+              }`}
+            />
+            <span>
+              {proxyConfig?.enabled
+                ? `پروکسی روشن (${proxyConfig.protocol.toUpperCase()})`
+                : "پروکسی خاموش"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveRoute("settings")}
+            title="باز کردن تنظیمات پروکسی"
+            aria-label="باز کردن تنظیمات پروکسی"
+            className="px-2 py-1.5 border-r border-slate-200 dark:border-slate-700 text-slate-500 hover:text-teal-600 dark:hover:text-teal-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <Icon name="settings" className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={onPing}
@@ -99,6 +143,20 @@ export function Header({ coreConnected, isPinging, onPing }: HeaderProps) {
         >
           <Icon name="activity" className={`w-3.5 h-3.5 text-teal-500 ${isPinging ? "animate-pulse" : ""}`} />
           <span className="hidden md:inline">بررسی هسته</span>
+        </button>
+
+        {/* سوییچ تقویم شمسی / میلادی در کل برنامه */}
+        <button
+          type="button"
+          onClick={toggleCalendarMode}
+          title="تغییر تقویم تاریخ‌ها و گزارش‌ها (شمسی / میلادی)"
+          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            calendarMode === "jalali"
+              ? "border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20"
+              : "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20"
+          }`}
+        >
+          {calendarMode === "jalali" ? "شمسی" : "میلادی"}
         </button>
 
         <button

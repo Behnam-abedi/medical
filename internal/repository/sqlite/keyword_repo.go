@@ -266,6 +266,20 @@ const keywordViewBaseSQL = `
 	)
 `
 
+const keywordViewProductFilterJoins = `
+	LEFT JOIN product_sources ps ON ps.id = (
+		SELECT MIN(s1.id) FROM product_sources s1 WHERE s1.product_id = p.id
+	)
+	LEFT JOIN product_scores_history psh ON psh.id = (
+		SELECT psh2.id
+		FROM product_scores_history psh2
+		WHERE psh2.product_id = p.id
+		ORDER BY psh2.calculated_at DESC, psh2.id DESC
+		LIMIT 1
+	)
+	LEFT JOIN product_score_details psd ON psd.score_history_id = psh.id
+`
+
 func (r *KeywordRepository) List(ctx context.Context, query analytics.KeywordListQuery) (analytics.KeywordListResult, error) {
 	page := query.Page
 	if page < 1 {
@@ -319,10 +333,62 @@ func (r *KeywordRepository) List(ctx context.Context, query analytics.KeywordLis
 		}
 	}
 
+	if query.AdvancedFilter != nil {
+		appendAdvancedProductFilterSQL(query.AdvancedFilter, &whereParts, &args, advancedFilterSQLOptions{
+			KeywordMode:        true,
+			CompetitionExprSQL: latestCompetitionSubquery,
+		})
+	}
+
 	whereClause := "WHERE " + strings.Join(whereParts, " AND ")
 
+	fromSQL := keywordViewBaseSQL
+	if strings.Contains(whereClause, "ps.") || strings.Contains(whereClause, "psh.") || strings.Contains(whereClause, "psd.") {
+		fromSQL += keywordViewProductFilterJoins
+	}
+
+	// برای COUNT(*) فقط JOINهایی را اضافه می‌کنیم که در WHERE واقعاً ارجاع شده‌اند
+	var countFrom strings.Builder
+	countFrom.WriteString(`
+		FROM product_keywords pk
+		INNER JOIN products p ON p.id = pk.product_id AND p.is_merged = 0
+		INNER JOIN keywords k ON k.id = pk.keyword_id
+	`)
+	if strings.Contains(whereClause, "kmh.") {
+		countFrom.WriteString(`
+			LEFT JOIN keyword_metrics_history kmh ON kmh.id = (
+				SELECT km2.id
+				FROM keyword_metrics_history km2
+				WHERE km2.keyword_id = k.id
+				ORDER BY km2.fetched_at DESC, km2.id DESC
+				LIMIT 1
+			)
+		`)
+	}
+	if strings.Contains(whereClause, "ps.") {
+		countFrom.WriteString(`
+			LEFT JOIN product_sources ps ON ps.id = (
+				SELECT MIN(s1.id) FROM product_sources s1 WHERE s1.product_id = p.id
+			)
+		`)
+	}
+	if strings.Contains(whereClause, "psh.") || strings.Contains(whereClause, "psd.") {
+		countFrom.WriteString(`
+			LEFT JOIN product_scores_history psh ON psh.id = (
+				SELECT psh2.id
+				FROM product_scores_history psh2
+				WHERE psh2.product_id = p.id
+				ORDER BY psh2.calculated_at DESC, psh2.id DESC
+				LIMIT 1
+			)
+		`)
+	}
+	if strings.Contains(whereClause, "psd.") {
+		countFrom.WriteString("LEFT JOIN product_score_details psd ON psd.score_history_id = psh.id\n")
+	}
+
 	var total int64
-	if err := r.db.DB().QueryRowContext(ctx, "SELECT COUNT(*) "+keywordViewBaseSQL+" "+whereClause, args...).Scan(&total); err != nil {
+	if err := r.db.DB().QueryRowContext(ctx, "SELECT COUNT(*) "+countFrom.String()+" "+whereClause, args...).Scan(&total); err != nil {
 		return analytics.KeywordListResult{}, fmt.Errorf("خطا در شمارش کلمات کلیدی: %w", err)
 	}
 
@@ -361,7 +427,7 @@ func (r *KeywordRepository) List(ctx context.Context, query analytics.KeywordLis
 			COALESCE(kmh.data_nature, ''),
 			CASE WHEN kmh.id IS NOT NULL AND EXISTS (SELECT 1 FROM keyword_monthly_volumes kmv WHERE kmv.metric_history_id = kmh.id) THEN 1 ELSE 0 END,
 			COALESCE(kmh.fetched_at, '')
-		`+keywordViewBaseSQL+`
+		`+fromSQL+`
 		`+whereClause+`
 		`+orderBy+`
 		LIMIT ? OFFSET ?;

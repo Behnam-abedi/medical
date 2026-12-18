@@ -10,6 +10,8 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"medmarket-intelligence/internal/domain/common"
+	"medmarket-intelligence/internal/domain/ops"
 	"medmarket-intelligence/internal/domain/product"
 	"medmarket-intelligence/internal/repository/sqlite"
 )
@@ -70,11 +72,20 @@ func TestImportService_CSVWithBOMAndOptionalPrices(t *testing.T) {
 	if res.SkippedEmptyNameCount != 1 {
 		t.Errorf("باید ۱ ردیف بدون نام رد شود ولی %d شد", res.SkippedEmptyNameCount)
 	}
-	if res.CreatedCategoriesCount != 2 {
-		t.Errorf("باید ۲ دسته‌بندی یکتا ایجاد شود ولی %d شد", res.CreatedCategoriesCount)
+	if res.CreatedCategoriesCount != 0 {
+		t.Errorf("هنگام ایمپورت فایل نباید دسته‌بندی خودکار ساخته شود ولی %d شد", res.CreatedCategoriesCount)
 	}
 	if res.UnparsedPriceCount != 1 {
 		t.Errorf("باید ۱ هشدار قیمت غیرعددی ثبت شود ولی %d شد", res.UnparsedPriceCount)
+	}
+
+	// بررسی ذخیره مقدار خام دسته‌بندی فایل روی محصول و استخراج مستقل به‌عنوان پیشنهاد
+	detail0, err := repo.GetByID(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("خطا در GetByID: %v", err)
+	}
+	if detail0.Product.RawImportCategory != "تجهیزات پزشکی خانگی" {
+		t.Errorf("مقدار خام دسته‌بندی فایل روی محصول ذخیره نشده است: %q", detail0.Product.RawImportCategory)
 	}
 
 	list, err := repo.List(context.Background(), product.ProductListQuery{Page: 1, PageSize: 20})
@@ -207,8 +218,8 @@ func TestImportService_Scale11000Products(t *testing.T) {
 	if res.ImportedCount != totalCount {
 		t.Fatalf("انتظار ورود %d محصول بود ولی %d وارد شد", totalCount, res.ImportedCount)
 	}
-	if res.CreatedCategoriesCount != len(categories) {
-		t.Errorf("انتظار %d دسته‌بندی بود ولی %d ساخته شد", len(categories), res.CreatedCategoriesCount)
+	if res.CreatedCategoriesCount != 0 {
+		t.Errorf("هنگام ایمپورت ۱۱ هزار محصول نباید دسته‌بندی خودکار ساخته شود ولی %d ساخته شد", res.CreatedCategoriesCount)
 	}
 
 	pageRes, err := repo.List(context.Background(), product.ProductListQuery{
@@ -226,4 +237,162 @@ func TestImportService_Scale11000Products(t *testing.T) {
 
 func cleanOrRaw(p string) string {
 	return p
+}
+
+func TestImportService_BatchTrackingFilterAndCascadeDeletion(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, db := setupTestImportService(t)
+	catRepo := sqlite.NewCategoryRepository(db)
+	kwRepo := sqlite.NewKeywordRepository(db)
+	kwSvc := NewKeywordService(kwRepo, nil)
+	errRepo := sqlite.NewErrorRepository(db)
+	jobRepo := sqlite.NewJobRepository(db)
+
+	// ایجاد یک دسته‌بندی دستی (نباید با حذف فایل‌های ایمپورت پاک شود)
+	manualCat, err := catRepo.Create(ctx, product.CreateCategoryInput{Name: "دسته دستی کاربر"})
+	if err != nil {
+		t.Fatalf("خطا در ساخت دسته دستی: %v", err)
+	}
+
+	csv1 := filepath.Join(t.TempDir(), "list_one.csv")
+	_ = os.WriteFile(csv1, []byte(
+		"\ufeffنام محصول,برند,دسته‌بندی,قیمت فروش\n"+
+			"فشارسنج بازویی امرن,Omron,دسته مشترک فایل‌ها,2500000\n"+
+			"گوشی پزشکی لیتمن,Littmann,دسته اختصاصی فایل یک,3200000\n",
+	), 0o644)
+
+	insp1, err := svc.InspectFile(csv1, "")
+	if err != nil {
+		t.Fatalf("خطا در Inspect فایل ۱: %v", err)
+	}
+	res1, err := svc.ImportFile(ctx, ImportRequest{FilePath: csv1, Mapping: insp1.SuggestedMapping})
+	if err != nil || res1.ImportBatchID == nil || res1.ImportedCount != 2 {
+		t.Fatalf("خطا در ایمپورت فایل ۱: res=%+v err=%v", res1, err)
+	}
+
+	csv2 := filepath.Join(t.TempDir(), "list_two.csv")
+	_ = os.WriteFile(csv2, []byte(
+		"\ufeffنام محصول,برند,دسته‌بندی,قیمت فروش\n"+
+			"پالس اکسیمتر انگشتی جدید,Beurer,دسته مشترک فایل‌ها,1400000\n"+
+			"دستگاه بخور سرد جدید,Zygmed,دسته اختصاصی فایل دو,1900000\n",
+	), 0o644)
+
+	insp2, err := svc.InspectFile(csv2, "")
+	if err != nil {
+		t.Fatalf("خطا در Inspect فایل ۲: %v", err)
+	}
+	res2, err := svc.ImportFile(ctx, ImportRequest{FilePath: csv2, Mapping: insp2.SuggestedMapping})
+	if err != nil || res2.ImportBatchID == nil || res2.ImportedCount != 2 {
+		t.Fatalf("خطا در ایمپورت فایل ۲: res=%+v err=%v", res2, err)
+	}
+
+	batches, err := svc.ListImportBatches(ctx, 50)
+	if err != nil || len(batches) != 2 {
+		t.Fatalf("انتظار ۲ بسته ورود بود ولی len=%d err=%v", len(batches), err)
+	}
+
+	// استخراج مستقل دسته‌بندی‌های خام موجود در فایل‌های ۱ و ۲ به‌صورت پیشنهادی
+	extracted, err := catRepo.ExtractFromImportRaw(ctx, nil)
+	if err != nil {
+		t.Fatalf("خطا در استخراج دسته‌های فایل‌های واردشده: %v", err)
+	}
+	if extracted.FoundUniqueCount != 3 || extracted.CreatedSuggestedCount != 3 {
+		t.Fatalf("انتظار ۳ دسته پیشنهادی یکتا از فایل‌ها بود: %+v", extracted)
+	}
+	for _, c := range extracted.SuggestedCategories {
+		if c.Status != "suggested" || c.IsConfirmed || c.SourceType != "import" {
+			t.Fatalf("دسته استخراج‌شده باید پیشنهادی با منبع import باشد: %+v", c)
+		}
+	}
+
+	// فیلتر لیست محصولات بر اساس بسته دوم
+	filtered, err := repo.List(ctx, product.ProductListQuery{
+		ImportBatchID: res2.ImportBatchID,
+		Page:          1,
+		PageSize:      20,
+	})
+	if err != nil || filtered.Total != 2 {
+		t.Fatalf("فیلتر بسته دوم باید ۲ محصول برگرداند: total=%d err=%v", filtered.Total, err)
+	}
+
+	// ایجاد پیشرفت میانی روی فایل ۲ (استخراج کلمه کلیدی، خطا و Job متوقف‌شده)
+	if _, err := kwSvc.ExtractBatch(ctx, true, 20); err != nil {
+		t.Fatalf("خطا در استخراج کلیدواژه: %v", err)
+	}
+	batch2ProdIDs := []int64{filtered.Items[0].ID, filtered.Items[1].ID}
+	_, _ = errRepo.Record(ctx, ops.RecordErrorInput{
+		ProductID:     &batch2ProdIDs[0],
+		ProductName:   filtered.Items[0].Name,
+		Stage:         "metrics_fetch",
+		ErrorCategory: common.ErrCategoryNetwork,
+		ErrorMessage:  "خطای تست وابسته به فایل ۲",
+	})
+	pausedJob, err := jobRepo.CreateJobWithItems(ctx, ops.Job{
+		JobType:     ops.JobTypeLocalCatalogPrep,
+		Title:       "صف تست فایل ۲",
+		WorkerCount: 2,
+		ConfigJSON:  "{}",
+	}, batch2ProdIDs, "catalog_validate", 2)
+	if err != nil {
+		t.Fatalf("خطا در ساخت Job تست: %v", err)
+	}
+	_ = jobRepo.UpdateJobStatus(ctx, pausedJob.ID, common.StatusPaused)
+
+	// شبیه‌سازی Job در حال اجرا باید مانع حذف شود
+	_ = jobRepo.UpdateJobStatus(ctx, pausedJob.ID, common.StatusRunning)
+	if _, err := svc.DeleteImportBatch(ctx, *res2.ImportBatchID); err == nil {
+		t.Fatal("حذف بسته هنگام وجود Job در حال اجرا باید مسدود شود")
+	}
+	_ = jobRepo.UpdateJobStatus(ctx, pausedJob.ID, common.StatusPaused)
+
+	// حذف کامل فایل دوم
+	delRes2, err := svc.DeleteImportBatch(ctx, *res2.ImportBatchID)
+	if err != nil {
+		t.Fatalf("خطا در حذف بسته دوم: %v", err)
+	}
+	if delRes2.DeletedProducts != 2 || delRes2.DeletedCategories != 1 || delRes2.DeletedJobs != 1 {
+		t.Fatalf("گزارش حذف بسته دوم دقیق نیست: %+v", delRes2)
+	}
+
+	// فایل اول و دسته مشترک و دسته دستی باید کاملاً سالم مانده باشند
+	activeAfterDel2, _ := repo.CountActive(ctx)
+	if activeAfterDel2 != 2 {
+		t.Fatalf("پس از حذف فایل ۲ باید ۲ محصول فایل ۱ باقی بمانند: %d", activeAfterDel2)
+	}
+	catsAfterDel2, _ := catRepo.ListWithCounts(ctx)
+	catNames := make(map[string]bool)
+	for _, c := range catsAfterDel2 {
+		catNames[c.Name] = true
+	}
+	if !catNames[manualCat.Name] || !catNames["دسته مشترک فایل‌ها"] || !catNames["دسته اختصاصی فایل یک"] {
+		t.Fatalf("دسته‌های فایل ۱ یا دسته دستی نباید حذف می‌شدند: %+v", catsAfterDel2)
+	}
+	if catNames["دسته اختصاصی فایل دو"] {
+		t.Fatal("دسته اختصاصی فایل ۲ باید پاک شده باشد")
+	}
+
+	// حذف فایل اول نیز باید محصولات آن، دسته اختصاصی آن و دسته مشترک فایل‌ها را پاک کند ولی دسته دستی حفظ شود
+	delRes1, err := svc.DeleteImportBatch(ctx, *res1.ImportBatchID)
+	if err != nil {
+		t.Fatalf("خطا در حذف بسته اول: %v", err)
+	}
+	if delRes1.DeletedProducts != 2 || delRes1.DeletedCategories != 2 {
+		t.Fatalf("گزارش حذف بسته اول دقیق نیست (باید هر ۲ دسته import خالی‌شده پاک شوند): %+v", delRes1)
+	}
+
+	activeFinal, _ := repo.CountActive(ctx)
+	if activeFinal != 0 {
+		t.Fatalf("پس از حذف هر دو بسته باید ۰ محصول بماند: %d", activeFinal)
+	}
+
+	catsFinal, _ := catRepo.ListWithCounts(ctx)
+	if len(catsFinal) != 1 || catsFinal[0].ID != manualCat.ID {
+		t.Fatalf("پس از حذف تمام فایل‌های واردشده باید فقط دسته دستی باقی بماند: %+v", catsFinal)
+	}
+
+	var kwCount int
+	_ = db.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM keywords;").Scan(&kwCount)
+	if kwCount != 0 {
+		t.Fatalf("کلیدواژه‌های بدون سابقه مربوط به فایل‌های حذف‌شده باید پاک شده باشند: kwCount=%d", kwCount)
+	}
 }

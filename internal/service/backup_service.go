@@ -695,6 +695,8 @@ func (s *BackupService) DeleteAllData(ctx context.Context, req DeleteDataRequest
 			"trends_series_history",
 			"brand_metrics_history",
 			"product_scores_history",
+			"category_seo_snapshots",
+			"serp_results",
 			"ai_recommendations",
 			"error_records",
 			"job_items",
@@ -725,6 +727,13 @@ func (s *BackupService) DeleteAllData(ctx context.Context, req DeleteDataRequest
 		}
 
 		preProductTables := []string{
+			"cleaner_batch_assignments",
+			"category_content_briefs",
+			"category_keywords",
+			"store_site_urls",
+			"ai_cat_brand_proposals",
+			"categorization_change_history",
+			"product_categories",
 			"product_keywords",
 			"keywords",
 			"product_merge_history",
@@ -749,6 +758,12 @@ func (s *BackupService) DeleteAllData(ctx context.Context, req DeleteDataRequest
 			return fmt.Errorf("خطا در پاک‌سازی ارجاع والد دسته‌بندی‌ها: %w", err)
 		}
 		if err := deleteFrom(tx, "categories"); err != nil {
+			return err
+		}
+		if err := deleteFrom(tx, "brands"); err != nil {
+			return err
+		}
+		if err := deleteFrom(tx, "import_batches"); err != nil {
 			return err
 		}
 

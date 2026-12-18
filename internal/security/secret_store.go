@@ -21,6 +21,7 @@ const (
 	KeyTrendsAPIKey             = "trends_provider_api_key"
 	KeyOpenAIAPIKey             = "openai_api_key"
 	KeyGeminiAPIKey             = "gemini_api_key"
+	KeySerpAPIKey               = "serp_api_key"
 )
 
 // CredentialSpec مشخصات نمایشی و مدیریتی هر کلید امنیتی (بدون نگهداری مقدار واقعی).
@@ -107,6 +108,14 @@ var allowedCredentialCatalog = []CredentialSpec{
 		Required:    false,
 		IsSecret:    true,
 	},
+	{
+		Key:         KeySerpAPIKey,
+		ProviderID:  "serp_api",
+		Label:       "کلید SERP API (اختیاری — Serper.dev)",
+		Description: "اختیاری برای تحلیل خودکار نتایج صفحه اول گوگل در تحلیل سئوی دسته‌بندی‌ها؛ بدون این کلید می‌توانید فایل SERP (CSV/JSON) را دستی وارد کنید",
+		Required:    false,
+		IsSecret:    true,
+	},
 }
 
 // SecretStore قرارداد مستقل و کراس‌پلتفرم برای نگهداری امن اطلاعات حساس.
@@ -127,6 +136,13 @@ func IsAllowedCredentialKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// ListAllowedCredentialSpecs کپی کاملی از فهرست تمام کلیدهای مجاز سامانه را برمی‌گرداند.
+func ListAllowedCredentialSpecs() []CredentialSpec {
+	out := make([]CredentialSpec, len(allowedCredentialCatalog))
+	copy(out, allowedCredentialCatalog)
+	return out
 }
 
 // ListCredentialsStatus فهرست تمام کلیدها و صرفاً وضعیت «ثبت‌شده / ثبت‌نشده» آن‌ها را برمی‌گرداند (هرگز مقدار کلید برگردانده نمی‌شود).

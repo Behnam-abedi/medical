@@ -168,3 +168,116 @@ func TestCategoryRepository_CRUDSeedAndSafeDelete(t *testing.T) {
 		t.Errorf("پس از حذف دسته‌بندی، category_id محصول باید nil باشد")
 	}
 }
+
+func TestDedup_DossierMergedTraceabilityAndSourcePreservationOnPrimaryDelete(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "dossier_merge_trace_test.db")
+	db, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("خطا در باز کردن دیتابیس تست: %v", err)
+	}
+	defer db.Close()
+
+	prodRepo := sqlite.NewProductRepository(db)
+	dedupRepo := sqlite.NewDedupRepository(db)
+
+	p1Sell := int64(2500000)
+	p2Sell := int64(2600000)
+	_, err = prodRepo.ImportBatch(ctx, []product.ImportRowInput{
+		{
+			ExternalCode:   "SKU-A",
+			Name:           "فشارسنج بازویی امرن M3",
+			NormalizedName: "فشارسنج بازویی امرن m3",
+			Brand:          "Omron",
+			CategoryName:   "فشارسنج",
+			Description:    "نسخه اصلی محصول",
+			SellPrice:      &p1Sell,
+			SourceSite:     "site-a.ir",
+			SourceURL:      "https://site-a.ir/p/m3",
+			RawKeywords:    "فشارسنج امرن",
+		},
+		{
+			ExternalCode:   "SKU-B",
+			Name:           "دستگاه فشارسنج بازویی دیجیتال امرن مدل M3",
+			NormalizedName: "دستگاه فشارسنج بازویی دیجیتال امرن مدل m3",
+			Brand:          "Omron",
+			CategoryName:   "تجهیزات خانگی",
+			Description:    "نسخه اولیه سایت دوم",
+			SellPrice:      &p2Sell,
+			SourceSite:     "site-b.ir",
+			SourceURL:      "https://site-b.ir/p/omron-m3",
+			RawKeywords:    "فشارسنج دیجیتال m3",
+		},
+	})
+	if err != nil {
+		t.Fatalf("خطا در درج محصولات تست: %v", err)
+	}
+
+	hist, err := dedupRepo.ApproveMerge(ctx, product.ApproveMergeRequest{
+		PrimaryProductID: 1,
+		MergedProductID:  2,
+		Note:             "ادغام دو منبع یکسان",
+	})
+	if err != nil {
+		t.Fatalf("خطا در ادغام محصولات: %v", err)
+	}
+
+	// ۱. بررسی پرونده محصول نهایی: نمایش وضعیت ادغام، لیست محصولات اولیه و منابع هرکدام + وضعیت مستقل دسته‌بندی/برند
+	primaryDetail, err := prodRepo.GetByID(ctx, 1)
+	if err != nil {
+		t.Fatalf("خطا در GetByID محصول اصلی: %v", err)
+	}
+	if primaryDetail.Product.AICatBrandStatus != "unreviewed" {
+		t.Errorf("وضعیت بررسی دسته‌بندی/برند باید مستقل و unreviewed باشد: %q", primaryDetail.Product.AICatBrandStatus)
+	}
+	if primaryDetail.MergeCount != 1 || len(primaryDetail.MergedFrom) != 1 {
+		t.Fatalf("پرونده محصول نهایی باید ۱ محصول اولیه ادغام‌شده را نشان دهد: mergeCount=%d len=%d", primaryDetail.MergeCount, len(primaryDetail.MergedFrom))
+	}
+	mf := primaryDetail.MergedFrom[0]
+	if mf.Product.ID != 2 || mf.Product.ExternalCode != "SKU-B" || mf.Product.Description != "نسخه اولیه سایت دوم" || mf.MergeNote != "ادغام دو منبع یکسان" {
+		t.Errorf("مشخصات محصول اولیه ادغام‌شده ناقص است: %+v", mf)
+	}
+	if len(mf.Sources) != 1 || mf.Sources[0].SourceSite != "site-b.ir" || mf.Sources[0].OriginalProductID == nil || *mf.Sources[0].OriginalProductID != 2 {
+		t.Errorf("منبع محصول اولیه ادغام‌شده باید با original_product_id=2 قابل ردیابی باشد: %+v", mf.Sources)
+	}
+
+	// ۲. بررسی پرونده خود محصول ادغام‌شده: ارجاع به محصول نهایی
+	mergedDetail, err := prodRepo.GetByID(ctx, 2)
+	if err != nil {
+		t.Fatalf("خطا در GetByID محصول ادغام‌شده: %v", err)
+	}
+	if !mergedDetail.Product.IsMerged || mergedDetail.MergedIntoProduct == nil || mergedDetail.MergedIntoProduct.ID != 1 {
+		t.Fatalf("پرونده محصول ادغام‌شده باید به محصول نهایی #1 اشاره کند: %+v", mergedDetail.MergedIntoProduct)
+	}
+
+	// ۳. بازگردانی (Undo) باید همچنان بدون خطا کار کند
+	if err := dedupRepo.RevertMerge(ctx, hist.ID); err != nil {
+		t.Fatalf("خطا در RevertMerge: %v", err)
+	}
+	afterRevert, err := prodRepo.GetByID(ctx, 1)
+	if err != nil || afterRevert.MergeCount != 0 || len(afterRevert.MergedFrom) != 0 {
+		t.Fatalf("پس از Undo نباید محصول ادغام‌شده باقی بماند: mergeCount=%d err=%v", afterRevert.MergeCount, err)
+	}
+
+	// ۴. ادغام مجدد و سپس حذف محصول اصلی -> منابع محصول اولیه باید حفظ و به محصول #2 برگردانده شوند
+	if _, err := dedupRepo.ApproveMerge(ctx, product.ApproveMergeRequest{
+		PrimaryProductID: 1,
+		MergedProductID:  2,
+		Note:             "ادغام مجدد جهت تست حفظ منابع",
+	}); err != nil {
+		t.Fatalf("خطا در ادغام مجدد: %v", err)
+	}
+	if deleted, err := prodRepo.DeleteProductsByIDs(ctx, []int64{1}); err != nil || deleted != 1 {
+		t.Fatalf("خطا در حذف محصول اصلی: deleted=%d err=%v", deleted, err)
+	}
+	survivor, err := prodRepo.GetByID(ctx, 2)
+	if err != nil {
+		t.Fatalf("محصول اولیه پس از حذف محصول اصلی باید باقی بماند: %v", err)
+	}
+	if survivor.Product.IsMerged || survivor.Product.MergedIntoID != nil {
+		t.Errorf("محصول اولیه باید آزاد شده باشد: isMerged=%v mergedInto=%v", survivor.Product.IsMerged, survivor.Product.MergedIntoID)
+	}
+	if len(survivor.Sources) != 1 || survivor.Sources[0].SourceSite != "site-b.ir" {
+		t.Errorf("منبع محصول اولیه باید پس از حذف محصول اصلی به خود محصول #2 بازگردانده شود: %+v", survivor.Sources)
+	}
+}

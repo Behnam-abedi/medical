@@ -172,6 +172,39 @@ func (s *ErrorService) Resolve(ctx context.Context, errorIDs []int64) (ops.Error
 	return res, nil
 }
 
+// DeleteErrors خطاهای انتخاب‌شده را به‌طور کامل از لیست پاک کرده و تلاش مجدد آن‌ها را متوقف می‌کند.
+func (s *ErrorService) DeleteErrors(ctx context.Context, errorIDs []int64) (ops.ErrorActionResult, error) {
+	res, err := s.repo.DeleteErrors(ctx, errorIDs)
+	if err != nil {
+		return res, err
+	}
+	if s.log != nil {
+		s.log.Warn(ctx, "error_center", res.Message, map[string]any{
+			"action":           "delete_errors",
+			"errorIdsCount":    len(errorIDs),
+			"affectedErrors":   res.AffectedErrors,
+			"affectedProducts": res.AffectedProducts,
+		})
+	}
+	return res, nil
+}
+
+// ClearAll کل لیست مرکز خطاها را خالی کرده و محصولات مرتبط را از صف تلاش مجدد خارج می‌کند.
+func (s *ErrorService) ClearAll(ctx context.Context) (ops.ErrorActionResult, error) {
+	res, err := s.repo.ClearAll(ctx)
+	if err != nil {
+		return res, err
+	}
+	if s.log != nil {
+		s.log.Warn(ctx, "error_center", res.Message, map[string]any{
+			"action":           "clear_all_errors",
+			"affectedErrors":   res.AffectedErrors,
+			"affectedProducts": res.AffectedProducts,
+		})
+	}
+	return res, nil
+}
+
 // ExportErrors فهرست خطاهای فیلترشده را در قالب Excel (`.xlsx`) یا CSV (`.csv`) ذخیره می‌کند.
 func (s *ErrorService) ExportErrors(ctx context.Context, req ErrorExportRequest) (ErrorExportResult, error) {
 	started := time.Now()

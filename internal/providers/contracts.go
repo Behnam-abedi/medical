@@ -89,6 +89,7 @@ type KeywordMetricRecord struct {
 	AvgMonthlySearches *int64               `json:"avgMonthlySearches"`
 	Competition        string               `json:"competition"`
 	CompetitionIndex   *float64             `json:"competitionIndex"`
+	CPC                *float64             `json:"cpc"`
 	TopBidLow          *int64               `json:"topBidLow"`
 	TopBidHigh         *int64               `json:"topBidHigh"`
 	MonthlyVolumes     []MonthlyVolumePoint `json:"monthlyVolumes"`

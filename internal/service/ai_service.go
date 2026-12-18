@@ -18,16 +18,19 @@ import (
 
 // AIService سرویس هماهنگ‌کننده تحلیل هوشمند محصولات، برآورد هزینه و کنترل بودجه ماهانه است.
 type AIService struct {
-	mu          sync.RWMutex
-	aiRepo      domainai.Repository
-	productRepo product.Repository
-	scoringRepo analytics.ScoringRepository
-	keywordRepo analytics.KeywordRepository
-	trendSvc    *TrendService
-	brandSvc    *BrandService
-	secretStore security.SecretStore
-	client      *aiclient.Client
-	log         *logger.Logger
+	mu            sync.RWMutex
+	aiRepo        domainai.Repository
+	productRepo   product.Repository
+	scoringRepo   analytics.ScoringRepository
+	keywordRepo   analytics.KeywordRepository
+	trendSvc      *TrendService
+	brandSvc      *BrandService
+	secretStore   security.SecretStore
+	client        *aiclient.Client
+	log           *logger.Logger
+	batchMu       sync.Mutex
+	batchProgress domainai.BatchAnalysisProgress
+	batchCancel   context.CancelFunc
 }
 
 // NewAIService نمونه جدید سرویس AI Product Intelligence را می‌سازد.
@@ -458,6 +461,265 @@ func (s *AIService) AnalyzeProductsBatch(ctx context.Context, req domainai.Batch
 	}
 
 	return out, nil
+}
+
+// GetBatchAnalysisProgress وضعیت زنده و ماندگار تحلیل گروهی پس‌زمینه AI را برمی‌گرداند.
+func (s *AIService) GetBatchAnalysisProgress() domainai.BatchAnalysisProgress {
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
+	p := s.batchProgress
+	if p.Status == "" {
+		p.Status = "idle"
+	}
+	if len(p.RemainingIDs) > 0 {
+		rem := make([]int64, len(p.RemainingIDs))
+		copy(rem, p.RemainingIDs)
+		p.RemainingIDs = rem
+	} else {
+		p.RemainingIDs = []int64{}
+	}
+	return p
+}
+
+// CancelBatchAnalysis عملیات پس‌زمینه تحلیل هوشمند AI را به‌صورت ایمن متوقف می‌کند (نتایج قبلی ذخیره می‌مانند).
+func (s *AIService) CancelBatchAnalysis() bool {
+	s.batchMu.Lock()
+	cancel := s.batchCancel
+	running := s.batchProgress.Running
+	s.batchMu.Unlock()
+	if running && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+// StartBatchAnalysis تحلیل گروهی محصولات انتخاب‌شده را به‌صورت پس‌زمینه و تکه‌بندی‌شده (مثلاً ۱۰ تا ۱۰ تا) با لاگ زنده اجرا می‌کند.
+func (s *AIService) StartBatchAnalysis(ctx context.Context, req domainai.StartBatchAnalysisRequest) (domainai.BatchAnalysisProgress, error) {
+	uniqueIDs := dedupIDs(req.ProductIDs)
+	if len(uniqueIDs) == 0 {
+		return domainai.BatchAnalysisProgress{}, fmt.Errorf("حداقل یک محصول برای تحلیل انتخاب کنید")
+	}
+
+	chunkSize := req.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = 10
+	}
+	if chunkSize > 100 {
+		chunkSize = 100
+	}
+
+	cfg, err := s.aiRepo.GetSettings(ctx)
+	if err != nil {
+		return domainai.BatchAnalysisProgress{}, err
+	}
+	if !cfg.Enabled {
+		return domainai.BatchAnalysisProgress{}, fmt.Errorf("ماژول هوش مصنوعی غیرفعال است؛ ابتدا آن را در بخش تنظیمات فعال کنید")
+	}
+	if cfg.ActiveProvider == domainai.ProviderOpenAICompatible && strings.TrimSpace(cfg.CustomBaseURL) == "" {
+		return domainai.BatchAnalysisProgress{}, fmt.Errorf("آدرس Base URL برای حالت OpenAI-Compatible تنظیم نشده است")
+	}
+	apiKey := s.resolveAPIKey(cfg.ActiveProvider)
+	if apiKey == "" {
+		return domainai.BatchAnalysisProgress{}, fmt.Errorf("کلید API ارائه‌دهنده %s در مخزن امن ثبت نشده است", cfg.ActiveProvider)
+	}
+
+	usage, err := s.GetUsageSummary(ctx)
+	if err != nil {
+		return domainai.BatchAnalysisProgress{}, err
+	}
+
+	s.batchMu.Lock()
+	if s.batchProgress.Running {
+		cur := s.batchProgress
+		s.batchMu.Unlock()
+		return cur, fmt.Errorf("یک عملیات تحلیل گروهی هوش مصنوعی هم‌اکنون در حال اجرا است")
+	}
+
+	nowStr := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	batchID := fmt.Sprintf("ai-bg-%d", time.Now().UnixNano())
+	totalChunks := int(math.Ceil(float64(len(uniqueIDs)) / float64(chunkSize)))
+	if totalChunks < 1 {
+		totalChunks = 1
+	}
+
+	remCopy := make([]int64, len(uniqueIDs))
+	copy(remCopy, uniqueIDs)
+
+	bgCtx, cancel := context.WithCancel(context.Background())
+	s.batchCancel = cancel
+	s.batchProgress = domainai.BatchAnalysisProgress{
+		Running:       true,
+		Status:        "running",
+		BatchID:       batchID,
+		ChunkSize:     chunkSize,
+		TotalProducts: len(uniqueIDs),
+		TotalChunks:   totalChunks,
+		CurrentChunk:  1,
+		RemainingIDs:  remCopy,
+		StartedAt:     nowStr,
+		UpdatedAt:     nowStr,
+	}
+	initial := s.batchProgress
+	s.batchMu.Unlock()
+
+	if s.log != nil {
+		s.log.Info(bgCtx, "ai_intelligence", fmt.Sprintf("شروع تحلیل هوشمند گروهی پس‌زمینه برای %d محصول در %d دسته %dتایی (مدل: %s).", len(uniqueIDs), totalChunks, chunkSize, cfg.ModelName), map[string]any{
+			"batchId":       batchID,
+			"totalProducts": len(uniqueIDs),
+			"chunkSize":     chunkSize,
+			"totalChunks":   totalChunks,
+		})
+	}
+
+	inPrice, outPrice := aiclient.ResolveEffectivePrices(cfg)
+
+	go func() {
+		defer cancel()
+		monthSpent := usage.MonthSpentUSD
+		batchSpent := 0.0
+
+		for idx, pid := range uniqueIDs {
+			chunkIdx := (idx / chunkSize) + 1
+			isChunkStart := idx%chunkSize == 0
+
+			if bgCtx.Err() != nil {
+				s.batchMu.Lock()
+				s.batchProgress.Running = false
+				s.batchProgress.Status = "paused"
+				s.batchProgress.StopReason = "عملیات توسط کاربر متوقف شد؛ می‌توانید ادامه محصولات باقی‌مانده را ازسر بگیرید."
+				s.batchProgress.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+				s.batchCancel = nil
+				s.batchMu.Unlock()
+				if s.log != nil {
+					s.log.Warn(context.Background(), "ai_intelligence", fmt.Sprintf("تحلیل هوشمند گروهی متوقف شد (%d از %d انجام شده).", idx, len(uniqueIDs)), map[string]any{"batchId": batchID})
+				}
+				return
+			}
+
+			if isChunkStart && s.log != nil {
+				chunkEnd := idx + chunkSize
+				if chunkEnd > len(uniqueIDs) {
+					chunkEnd = len(uniqueIDs)
+				}
+				s.log.Info(bgCtx, "ai_intelligence", fmt.Sprintf("شروع دسته %d از %d (محصولات %d تا %d از %d)...", chunkIdx, totalChunks, idx+1, chunkEnd, len(uniqueIDs)), map[string]any{
+					"batchId":      batchID,
+					"currentChunk": chunkIdx,
+					"totalChunks":  totalChunks,
+				})
+			}
+
+			if req.SkipIfAnalyzed {
+				latest, _ := s.aiRepo.GetLatestAnalysis(bgCtx, pid)
+				if latest != nil && latest.Status == "completed" {
+					s.batchMu.Lock()
+					s.batchProgress.CurrentChunk = chunkIdx
+					s.batchProgress.ProcessedProducts++
+					s.batchProgress.SkippedCount++
+					s.batchProgress.RemainingIDs = append([]int64(nil), uniqueIDs[idx+1:]...)
+					s.batchProgress.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+					s.batchMu.Unlock()
+					continue
+				}
+			}
+
+			if cfg.MonthlyBudgetUSD > 0 && monthSpent >= cfg.MonthlyBudgetUSD {
+				reason := fmt.Sprintf("سقف بودجه ماهانه ($%.2f) تکمیل شد و ادامه تحلیل متوقف گردید.", cfg.MonthlyBudgetUSD)
+				s.finishBatchWithStop(batchID, "paused", true, reason)
+				return
+			}
+			if cfg.MaxRunCostUSD > 0 && batchSpent >= cfg.MaxRunCostUSD {
+				reason := fmt.Sprintf("سقف هزینه این اجرا ($%.2f) تکمیل شد و ادامه تحلیل متوقف گردید.", cfg.MaxRunCostUSD)
+				s.finishBatchWithStop(batchID, "paused", true, reason)
+				return
+			}
+
+			prodName := fmt.Sprintf("#%d", pid)
+			if det, dErr := s.productRepo.GetByID(bgCtx, pid); dErr == nil && det != nil {
+				prodName = det.Product.Name
+			}
+			s.batchMu.Lock()
+			s.batchProgress.CurrentChunk = chunkIdx
+			s.batchProgress.CurrentProductName = prodName
+			s.batchProgress.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+			s.batchMu.Unlock()
+
+			rec, runErr := s.analyzeSingleInternal(bgCtx, pid, batchID, cfg, apiKey, inPrice, outPrice)
+
+			if bgCtx.Err() != nil {
+				s.batchMu.Lock()
+				s.batchProgress.Running = false
+				s.batchProgress.Status = "paused"
+				s.batchProgress.StopReason = "عملیات توسط کاربر متوقف شد؛ می‌توانید ادامه محصولات باقی‌مانده را ازسر بگیرید."
+				s.batchProgress.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+				s.batchCancel = nil
+				s.batchMu.Unlock()
+				return
+			}
+
+			monthSpent = round6(monthSpent + rec.EstimatedCostUSD)
+			batchSpent = round6(batchSpent + rec.EstimatedCostUSD)
+
+			s.batchMu.Lock()
+			s.batchProgress.CurrentChunk = chunkIdx
+			s.batchProgress.ProcessedProducts++
+			s.batchProgress.TotalTokens += rec.TotalTokens
+			s.batchProgress.TotalCostUSD = round6(s.batchProgress.TotalCostUSD + rec.EstimatedCostUSD)
+			if runErr != nil {
+				s.batchProgress.FailedCount++
+				s.batchProgress.ErrorMessage = runErr.Error()
+			} else {
+				s.batchProgress.CompletedCount++
+			}
+			s.batchProgress.RemainingIDs = append([]int64(nil), uniqueIDs[idx+1:]...)
+			s.batchProgress.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+			s.batchMu.Unlock()
+
+			if s.log != nil {
+				if runErr != nil {
+					s.log.Warn(bgCtx, "ai_intelligence", fmt.Sprintf("خطا در تحلیل محصول «%s»: %v", prodName, runErr), map[string]any{"productId": pid, "batchId": batchID})
+				} else {
+					s.log.Info(bgCtx, "ai_intelligence", fmt.Sprintf("تحلیل AI محصول «%s» ذخیره شد (حکم: %s | توکن: %d).", prodName, rec.MarketVerdict, rec.TotalTokens), map[string]any{"productId": pid, "batchId": batchID})
+				}
+			}
+		}
+
+		s.batchMu.Lock()
+		s.batchProgress.Running = false
+		s.batchProgress.Status = "completed"
+		s.batchProgress.CurrentProductName = ""
+		s.batchProgress.RemainingIDs = []int64{}
+		s.batchProgress.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+		doneSnapshot := s.batchProgress
+		s.batchCancel = nil
+		s.batchMu.Unlock()
+
+		if s.log != nil {
+			s.log.Info(context.Background(), "ai_intelligence", fmt.Sprintf("تحلیل هوشمند گروهی پایان یافت (%d موفق، %d ردشده، %d ناموفق | هزینه کل: $%.5f).", doneSnapshot.CompletedCount, doneSnapshot.SkippedCount, doneSnapshot.FailedCount, doneSnapshot.TotalCostUSD), map[string]any{
+				"batchId":        batchID,
+				"completedCount": doneSnapshot.CompletedCount,
+				"skippedCount":   doneSnapshot.SkippedCount,
+				"failedCount":    doneSnapshot.FailedCount,
+				"totalCostUsd":   doneSnapshot.TotalCostUSD,
+			})
+		}
+	}()
+
+	return initial, nil
+}
+
+func (s *AIService) finishBatchWithStop(batchID string, status string, byBudget bool, reason string) {
+	s.batchMu.Lock()
+	s.batchProgress.Running = false
+	s.batchProgress.Status = status
+	s.batchProgress.StoppedByBudget = byBudget
+	s.batchProgress.StopReason = reason
+	s.batchProgress.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	s.batchCancel = nil
+	s.batchMu.Unlock()
+	if s.log != nil {
+		s.log.Warn(context.Background(), "ai_intelligence", reason, map[string]any{"batchId": batchID, "stoppedByBudget": byBudget})
+	}
 }
 
 func (s *AIService) analyzeSingleInternal(

@@ -17,8 +17,10 @@ import (
 	"medmarket-intelligence/internal/domain/ops"
 	"medmarket-intelligence/internal/domain/product"
 	domainreport "medmarket-intelligence/internal/domain/report"
+	"medmarket-intelligence/internal/domain/stocking"
 	"medmarket-intelligence/internal/jobs"
 	"medmarket-intelligence/internal/logger"
+	"medmarket-intelligence/internal/netproxy"
 	"medmarket-intelligence/internal/providers"
 	"medmarket-intelligence/internal/repository/sqlite"
 	"medmarket-intelligence/internal/security"
@@ -27,9 +29,9 @@ import (
 
 const (
 	AppName    = "MedMarket Intelligence"
-	AppVersion = "1.0.0"
-	PhaseName  = "نسخه نهایی تولیدی (مراحل ۱، ۲ و ۳ کامل)"
-	Substep    = "آماده انتشار روی ویندوز — Pure-Go + SQLite + React + ECharts"
+	AppVersion = "1.1.0"
+	PhaseName  = "نسخه عملیاتی پیشرفته (پروکسی شبکه، مدیریت کلیدها و اتوماسیون هوشمند)"
+	Substep    = "مرحله ۱ اصلاحات: پروکسی HTTP/SOCKS5، بازیابی حذف داده و مشاهده/خروجی کلیدها"
 )
 
 // EventEmitter قرارداد تزریق‌پذیر برای ارسال رویدادهای زنده به لایه UI (جداسازی از Wails در تست‌ها).
@@ -73,11 +75,14 @@ type App struct {
 	db                  *sqlite.Database
 	logger              *logger.Logger
 	secretStore         security.SecretStore
+	proxyRepo           ops.ProxyRepository
+	proxyManager        *netproxy.Manager
 	providerRegistry    *providers.Registry
 	providerGuard       *jobs.ProviderGuard
 	eventEmitter        EventEmitter
 	productRepo         product.Repository
 	categoryRepo        product.CategoryRepository
+	brandMasterRepo     product.BrandMasterRepository
 	dedupRepo           product.DedupRepository
 	keywordRepo         analytics.KeywordRepository
 	historyRepo         analytics.HistoryRepository
@@ -87,6 +92,7 @@ type App struct {
 	intelligenceRepo    analytics.IntelligenceRepository
 	aiRepo              domainai.Repository
 	reportRepo          domainreport.Repository
+	stockingRepo        stocking.Repository
 	logRepo             ops.LogRepository
 	errorRepo           ops.ErrorRepository
 	jobRepo             ops.JobRepository
@@ -101,19 +107,29 @@ type App struct {
 	keywordService      *service.KeywordService
 	brandService        *service.BrandService
 	trendService        *service.TrendService
-	scoringService      *service.ScoringService
-	intelligenceService *service.MarketIntelligenceService
-	aiService           *service.AIService
+	scoringService        *service.ScoringService
+	intelligenceService   *service.MarketIntelligenceService
+	categorySEOService    *service.CategorySEOService
+	aiService             *service.AIService
+	catalogCleanerSvc     *service.CatalogCleanerService
+	catalogCategorizerSvc *service.CatalogCategorizerService
+	aiBrandExtractorSvc   *service.AIBrandExtractorService
+	dedupAISvc            *service.DedupAIService
 	reportService       *service.ReportService
-	marketDataImportSvc *service.MarketDataImportService
-	jobManager          *jobs.Manager
+	stockingService     *service.StockingService
+	marketDataImportSvc     *service.MarketDataImportService
+	externalBundleImportSvc *service.ExternalBundleImportService
+	jobManager              *jobs.Manager
 	startedAt           time.Time
 }
 
-// NewApp نمونه جدیدی از اپلیکیشن را همراه با تمام مخازن، سرویس‌ها، ProviderGuard و Worker Pool مقداردهی می‌کند.
+// NewApp نمونه جدیدی از اپلیکیشن را همراه با تمام مخازن، سرویس‌ها، ProxyManager، ProviderGuard و Worker Pool مقداردهی می‌کند.
 func NewApp(paths config.AppPaths, db *sqlite.Database) *App {
 	productRepo := sqlite.NewProductRepository(db)
 	categoryRepo := sqlite.NewCategoryRepository(db)
+	brandMasterRepo := sqlite.NewBrandMasterRepository(db)
+	categorizerStateRepo := sqlite.NewCategorizerStateRepository(db)
+	categorySEORepo := sqlite.NewCategorySEORepository(db)
 	dedupRepo := sqlite.NewDedupRepository(db)
 	keywordRepo := sqlite.NewKeywordRepository(db)
 	historyRepo := sqlite.NewHistoryRepository(db)
@@ -123,10 +139,12 @@ func NewApp(paths config.AppPaths, db *sqlite.Database) *App {
 	intelligenceRepo := sqlite.NewIntelligenceRepository(db)
 	aiRepo := sqlite.NewAIRepository(db)
 	reportRepo := sqlite.NewReportRepository(db)
+	stockingRepo := sqlite.NewStockingRepository(db)
 	logRepo := sqlite.NewLogRepository(db)
 	errorRepo := sqlite.NewErrorRepository(db)
 	jobRepo := sqlite.NewJobRepository(db)
 	settingsRepo := sqlite.NewSettingsRepository(db)
+	proxyRepo := sqlite.NewProxyRepository(db)
 
 	appLogger, _ := logger.New(logger.Options{
 		LogsDir: paths.LogsDir,
@@ -137,7 +155,15 @@ func NewApp(paths config.AppPaths, db *sqlite.Database) *App {
 	if err != nil {
 		secretStore = security.NewMemorySecretStore()
 	}
+
+	initialProxyCfg, pErr := proxyRepo.GetProxyConfig(context.Background())
+	if pErr != nil {
+		initialProxyCfg = ops.DefaultProxyConfig()
+	}
+	proxyMgr := netproxy.NewManager(initialProxyCfg)
+
 	providerReg := providers.NewRegistry(secretStore)
+	providerReg.SetHTTPClient(proxyMgr.NewHTTPClient(35 * time.Second))
 	providerGuard := jobs.NewProviderGuard(2.0)
 
 	importSvc := service.NewImportService(productRepo)
@@ -153,8 +179,17 @@ func NewApp(paths config.AppPaths, db *sqlite.Database) *App {
 	scoringSvc := service.NewScoringService(scoringRepo, keywordRepo, trendSvc, brandSvc, appLogger)
 	intelligenceSvc := service.NewMarketIntelligenceService(intelligenceRepo, trendSvc)
 	aiSvc := service.NewAIService(aiRepo, productRepo, scoringRepo, keywordRepo, trendSvc, brandSvc, secretStore, appLogger)
+	aiSvc.SetHTTPClient(proxyMgr.NewHTTPClient(65 * time.Second))
+	catalogCleanerSvc := service.NewCatalogCleanerService(productRepo, aiSvc, paths.ExportsDir, appLogger)
+	catalogCategorizerSvc := service.NewCatalogCategorizerService(productRepo, categoryRepo, aiSvc, appLogger)
+	catalogCategorizerSvc.SetBrandAndStateRepos(brandMasterRepo, categorizerStateRepo)
+	aiBrandExtractorSvc := service.NewAIBrandExtractorService(brandMasterRepo, aiSvc, appLogger)
+	categorySEOSvc := service.NewCategorySEOService(categorySEORepo, categoryRepo, secretStore, proxyMgr, aiSvc, appLogger)
+	categorySEOSvc.SetMarketDataPipeline(providerReg, historyRepo, providerGuard)
+	dedupAISvc := service.NewDedupAIService(dedupRepo, aiSvc, appLogger)
 	reportSvc := service.NewReportService(reportRepo, intelligenceSvc, aiSvc, paths.ExportsDir, appLogger)
 	marketImportSvc := service.NewMarketDataImportService(historyRepo, appLogger)
+	externalBundleSvc := service.NewExternalBundleImportService(db, historyRepo, scoringSvc, appLogger)
 
 	jobMgr := jobs.NewManager(jobRepo, settingsRepo, errorSvc, appLogger)
 	jobMgr.SetHistoryRepository(historyRepo)
@@ -164,12 +199,15 @@ func NewApp(paths config.AppPaths, db *sqlite.Database) *App {
 	jobMgr.RegisterStage(jobs.NewAdvancedKeywordExtractStage(keywordSvc))
 	jobMgr.RegisterStage(jobs.NewMetricsFetchStage(providerReg, keywordRepo, historyRepo, providerGuard))
 	jobMgr.RegisterStage(jobs.NewDemandScoreStage(scoringSvc))
+	stockingSvc := service.NewStockingService(stockingRepo, paths.ExportsDir, appLogger)
 
 	return &App{
 		paths:               paths,
 		db:                  db,
 		logger:              appLogger,
 		secretStore:         secretStore,
+		proxyRepo:           proxyRepo,
+		proxyManager:        proxyMgr,
 		providerRegistry:    providerReg,
 		providerGuard:       providerGuard,
 		productRepo:         productRepo,
@@ -178,11 +216,13 @@ func NewApp(paths config.AppPaths, db *sqlite.Database) *App {
 		keywordRepo:         keywordRepo,
 		historyRepo:         historyRepo,
 		brandRepo:           brandRepo,
+		brandMasterRepo:     brandMasterRepo,
 		trendRepo:           trendRepo,
 		scoringRepo:         scoringRepo,
 		intelligenceRepo:    intelligenceRepo,
 		aiRepo:              aiRepo,
 		reportRepo:          reportRepo,
+		stockingRepo:        stockingRepo,
 		logRepo:             logRepo,
 		errorRepo:           errorRepo,
 		jobRepo:             jobRepo,
@@ -199,9 +239,16 @@ func NewApp(paths config.AppPaths, db *sqlite.Database) *App {
 		trendService:        trendSvc,
 		scoringService:      scoringSvc,
 		intelligenceService: intelligenceSvc,
+		categorySEOService:  categorySEOSvc,
 		aiService:           aiSvc,
+		catalogCleanerSvc:     catalogCleanerSvc,
+		catalogCategorizerSvc: catalogCategorizerSvc,
+		aiBrandExtractorSvc:   aiBrandExtractorSvc,
+		dedupAISvc:            dedupAISvc,
 		reportService:       reportSvc,
-		marketDataImportSvc: marketImportSvc,
+		stockingService:     stockingSvc,
+		marketDataImportSvc:     marketImportSvc,
+		externalBundleImportSvc: externalBundleSvc,
 		jobManager:          jobMgr,
 		startedAt:           time.Now().UTC(),
 	}
@@ -213,8 +260,15 @@ func (a *App) SetSecretStore(store security.SecretStore) {
 	}
 	a.secretStore = store
 	a.providerRegistry = providers.NewRegistry(store)
+	if a.proxyManager != nil {
+		a.providerRegistry.SetHTTPClient(a.proxyManager.NewHTTPClient(35 * time.Second))
+	}
 	if a.aiService != nil {
 		a.aiService.SetSecretStore(store)
+	}
+	if a.categorySEOService != nil {
+		a.categorySEOService.SetSecretStore(store)
+		a.categorySEOService.SetProviderRegistry(a.providerRegistry)
 	}
 	if a.jobManager != nil {
 		a.jobManager.RegisterStage(jobs.NewMetricsFetchStage(a.providerRegistry, a.keywordRepo, a.historyRepo, a.providerGuard))
@@ -264,6 +318,7 @@ func (a *App) Startup(ctx context.Context) {
 				"arch":        runtime.GOARCH,
 				"goVersion":   runtime.Version(),
 				"secretVault": a.secretStore.BackendName(),
+				"proxyRoute":  a.proxyManager.RouteLabel(),
 			},
 		})
 	}
@@ -792,6 +847,7 @@ func (a *App) ImportProductsFile(req service.ImportRequest) (product.ImportBatch
 				Message:       fmt.Sprintf("%d محصول با موفقیت وارد دیتابیس شدند.", res.ImportedCount),
 				Details: map[string]any{
 					"filePath":          req.FilePath,
+					"importBatchId":     res.ImportBatchID,
 					"importedCount":     res.ImportedCount,
 					"skippedEmptyNames": res.SkippedEmptyNameCount,
 					"createdCategories": res.CreatedCategoriesCount,
@@ -802,8 +858,72 @@ func (a *App) ImportProductsFile(req service.ImportRequest) (product.ImportBatch
 	return res, err
 }
 
+func (a *App) ListImportBatches(limit int) ([]product.ImportBatchRecord, error) {
+	return a.importService.ListImportBatches(a.runtimeCtx(), limit)
+}
+
+func (a *App) DeleteImportBatch(batchID int64) (product.DeleteImportBatchResult, error) {
+	res, err := a.importService.DeleteImportBatch(a.runtimeCtx(), batchID)
+	if a.logger != nil {
+		if err != nil {
+			a.logger.Error(a.runtimeCtx(), "import_engine", "DELETE_BATCH_FAILED", err.Error(), map[string]any{"batchId": batchID})
+		} else {
+			a.logger.Warn(a.runtimeCtx(), "import_engine", res.Message, map[string]any{
+				"batchId":           res.BatchID,
+				"fileName":          res.FileName,
+				"deletedProducts":   res.DeletedProducts,
+				"deletedCategories": res.DeletedCategories,
+				"deletedKeywords":   res.DeletedKeywords,
+				"deletedJobs":       res.DeletedJobs,
+			})
+		}
+	}
+	return res, err
+}
+
+func (a *App) DeleteProducts(productIDs []int64) (service.DeleteProductsResult, error) {
+	if len(productIDs) == 0 {
+		return service.DeleteProductsResult{}, fmt.Errorf("هیچ محصولی برای حذف انتخاب نشده است")
+	}
+	deleted, err := a.productRepo.DeleteProductsByIDs(a.runtimeCtx(), productIDs)
+	if err != nil {
+		if a.logger != nil {
+			a.logger.Error(a.runtimeCtx(), "products", "DELETE_PRODUCTS_FAILED", err.Error(), map[string]any{"requestedCount": len(productIDs)})
+		}
+		return service.DeleteProductsResult{}, err
+	}
+	msg := fmt.Sprintf("%d محصول انتخاب‌شده با موفقیت از دیتابیس حذف شد.", deleted)
+	if a.logger != nil {
+		a.logger.Warn(a.runtimeCtx(), "products", msg, map[string]any{
+			"requestedCount": len(productIDs),
+			"deletedCount":   deleted,
+		})
+	}
+	return service.DeleteProductsResult{
+		RequestedCount: len(productIDs),
+		DeletedCount:   deleted,
+		Message:        msg,
+	}, nil
+}
+
+// DeleteProductsByFilter تمام محصولات منطبق با فیلترهای فعال در همه صفحات را حذف می‌کند.
+func (a *App) DeleteProductsByFilter(query product.ProductListQuery) (service.DeleteProductsResult, error) {
+	ids, err := a.productRepo.ListIDsByQuery(a.runtimeCtx(), query)
+	if err != nil {
+		return service.DeleteProductsResult{}, err
+	}
+	if len(ids) == 0 {
+		return service.DeleteProductsResult{}, fmt.Errorf("هیچ محصولی مطابق فیلترهای فعلی یافت نشد")
+	}
+	return a.DeleteProducts(ids)
+}
+
 func (a *App) ListProducts(query product.ProductListQuery) (product.ProductListResult, error) {
 	return a.productRepo.List(a.runtimeCtx(), query)
+}
+
+func (a *App) ListProductIDsByQuery(query product.ProductListQuery) ([]int64, error) {
+	return a.productRepo.ListIDsByQuery(a.runtimeCtx(), query)
 }
 
 func (a *App) GetProductFilterOptions() (product.FilterOptions, error) {
@@ -882,12 +1002,101 @@ func (a *App) DeleteCategory(id int64) error {
 	return a.categoryRepo.Delete(a.runtimeCtx(), id)
 }
 
+func (a *App) DeleteCategoriesBatch(ids []int64) (product.BulkDeleteCategoriesResult, error) {
+	res, err := a.categoryRepo.DeleteBatch(a.runtimeCtx(), ids)
+	if a.logger != nil && err == nil {
+		a.logger.Warn(a.runtimeCtx(), "categories", res.Message, map[string]any{
+			"requestedCount": res.RequestedCount,
+			"deletedCount":   res.DeletedCount,
+		})
+	}
+	return res, err
+}
+
+func (a *App) UpdateCategoriesStatusBatch(req product.BulkUpdateCategoryStatusRequest) (int64, error) {
+	return a.categoryRepo.UpdateStatusBatch(a.runtimeCtx(), req)
+}
+
+func (a *App) ExtractImportCategories(importBatchID *int64) (product.ExtractImportCategoriesResult, error) {
+	res, err := a.categoryRepo.ExtractFromImportRaw(a.runtimeCtx(), importBatchID)
+	if a.logger != nil && err == nil {
+		a.logger.Info(a.runtimeCtx(), "categories", res.Message, map[string]any{
+			"foundUniqueCount":      res.FoundUniqueCount,
+			"createdSuggestedCount": res.CreatedSuggestedCount,
+			"alreadyExistingCount":  res.AlreadyExistingCount,
+		})
+	}
+	return res, err
+}
+
+func (a *App) SetProductCategories(req product.SetProductCategoriesRequest) error {
+	return a.categoryRepo.SetProductCategories(a.runtimeCtx(), req)
+}
+
+// --- مدیریت فهرست رسمی برندها ---
+
+func (a *App) ListBrands() ([]product.BrandRecord, error) {
+	return a.brandMasterRepo.ListWithCounts(a.runtimeCtx())
+}
+
+func (a *App) CreateBrand(input product.CreateBrandInput) (product.BrandRecord, error) {
+	return a.brandMasterRepo.Create(a.runtimeCtx(), input)
+}
+
+func (a *App) UpdateBrand(input product.UpdateBrandInput) (product.BrandRecord, error) {
+	return a.brandMasterRepo.Update(a.runtimeCtx(), input)
+}
+
+func (a *App) DeleteBrand(id int64) error {
+	return a.brandMasterRepo.Delete(a.runtimeCtx(), id)
+}
+
+func (a *App) DeleteBrandsBatch(ids []int64) (product.BulkDeleteBrandsResult, error) {
+	res, err := a.brandMasterRepo.DeleteBatch(a.runtimeCtx(), ids)
+	if a.logger != nil && err == nil {
+		a.logger.Warn(a.runtimeCtx(), "brands", res.Message, map[string]any{
+			"requestedCount": res.RequestedCount,
+			"deletedCount":   res.DeletedCount,
+		})
+	}
+	return res, err
+}
+
+func (a *App) UpdateBrandsStatusBatch(req product.BulkUpdateBrandStatusRequest) (int64, error) {
+	return a.brandMasterRepo.UpdateStatusBatch(a.runtimeCtx(), req)
+}
+
+func (a *App) AssignProductsBrand(req product.AssignBrandRequest) (int64, error) {
+	return a.brandMasterRepo.AssignProductsBrand(a.runtimeCtx(), req)
+}
+
 func (a *App) SeedStandardMedicalCategories() (int, error) {
 	return a.categoryRepo.SeedStandardMedical(a.runtimeCtx())
 }
 
 func (a *App) AssignProductsCategory(req product.AssignCategoryRequest) (int64, error) {
 	return a.categoryRepo.AssignProductsCategory(a.runtimeCtx(), req)
+}
+
+// AssignCategoryByFilterRequest ورودی تخصیص گروهی دسته‌بندی به همه محصولات فیلترشده در تمام صفحات.
+type AssignCategoryByFilterRequest struct {
+	Query      product.ProductListQuery `json:"query"`
+	CategoryID *int64                   `json:"categoryId"`
+}
+
+// AssignProductsCategoryByFilter دسته‌بندی انتخاب‌شده (یا حذف دسته‌بندی) را روی همه محصولات منطبق با فیلتر در تمام صفحات اعمال می‌کند.
+func (a *App) AssignProductsCategoryByFilter(req AssignCategoryByFilterRequest) (int64, error) {
+	ids, err := a.productRepo.ListIDsByQuery(a.runtimeCtx(), req.Query)
+	if err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, fmt.Errorf("هیچ محصولی مطابق فیلترهای فعلی یافت نشد")
+	}
+	return a.categoryRepo.AssignProductsCategory(a.runtimeCtx(), product.AssignCategoryRequest{
+		ProductIDs: ids,
+		CategoryID: req.CategoryID,
+	})
 }
 
 func (a *App) ScanDuplicateCandidates(opts product.DedupScanOptions) (product.DedupScanResult, error) {

@@ -94,7 +94,7 @@ type ErrorSummary struct {
 	AvailableStages []string         `json:"availableStages"`
 }
 
-// ErrorActionResult گزارش نتیجه عملیات گروهی یا تکی روی خطاها (Retry / Remove / Resolve).
+// ErrorActionResult گزارش نتیجه عملیات گروهی یا تکی روی خطاها (Retry / Remove / Resolve / Delete / Clear).
 type ErrorActionResult struct {
 	AffectedErrors   int64  `json:"affectedErrors"`
 	AffectedProducts int64  `json:"affectedProducts"`
@@ -110,4 +110,6 @@ type ErrorRepository interface {
 	ScheduleRetry(ctx context.Context, errorIDs []int64, allOpen bool) (ErrorActionResult, error)
 	RemoveFromQueue(ctx context.Context, errorIDs []int64) (ErrorActionResult, error)
 	Resolve(ctx context.Context, errorIDs []int64) (ErrorActionResult, error)
+	DeleteErrors(ctx context.Context, errorIDs []int64) (ErrorActionResult, error)
+	ClearAll(ctx context.Context) (ErrorActionResult, error)
 }

@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   assignProductsCategory,
+  assignProductsCategoryByFilter,
+  deleteImportBatch,
+  deleteProducts,
+  deleteProductsByFilter,
   getProductDetail,
   getProductFilterOptions,
+  listFilteredProductIds,
   listProducts,
   type FilterOptions,
   type ProductDetail,
@@ -13,16 +18,25 @@ import { useUI } from "../../context/UIContext";
 import { formatDateTime, formatNumber, formatToman } from "../../utils/format";
 import { Icon } from "../../components/Icons";
 import { StatusBadge, type BadgeTone } from "../../components/ui/StatusBadge";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { ImportWizardModal } from "./ImportWizardModal";
+import { ImportBatchesModal } from "./ImportBatchesModal";
 import { CategoriesPanel } from "./CategoriesPanel";
 import { DedupPanel } from "./DedupPanel";
+import { CatalogCleanerPanel } from "./CatalogCleanerPanel";
 import {
   AdvancedFilterPanel,
+  buildProductListQueryFromFilters,
   countActiveFilters,
   createInitialFilterState,
   type FilterFormState,
 } from "./AdvancedFilterPanel";
+import { addProductsToStockingList } from "../../lib/stockingBridge";
 import { ExportModal } from "./ExportModal";
+import {
+  ProductIntelligenceModal,
+  type DetailTab,
+} from "./ProductIntelligenceModal";
 
 interface ProductsPageProps {
   title: string;
@@ -30,7 +44,7 @@ interface ProductsPageProps {
   onDatabaseChanged: () => void;
 }
 
-type ProductsViewTab = "list" | "categories" | "dedup";
+type ProductsViewTab = "list" | "cleaner" | "categories" | "dedup";
 
 const PROCESSING_STATUS_META: Record<string, { label: string; tone: BadgeTone }> = {
   pending: { label: "پردازش‌نشده", tone: "info" },
@@ -54,20 +68,6 @@ function renderStockLabel(status: string): { label: string; tone: BadgeTone } {
     default:
       return { label: "نامشخص", tone: "neutral" };
   }
-}
-
-function parseOptionalNumber(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const num = Number(trimmed);
-  return Number.isFinite(num) ? num : null;
-}
-
-function parseOptionalInt(raw: string): number | null {
-  const num = parseOptionalNumber(raw);
-  return num === null ? null : Math.trunc(num);
 }
 
 export function ProductsPage({
@@ -96,19 +96,35 @@ export function ProductsPage({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [selectAllFiltered, setSelectAllFiltered] = useState(false);
   const [bulkCategoryId, setBulkCategoryId] = useState<string>("");
   const [isAssigning, setIsAssigning] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
+  const [batchesOpen, setBatchesOpen] = useState(false);
+  const [catalogRefreshTick, setCatalogRefreshTick] = useState(0);
+  const [selectedBatch, setSelectedBatch] = useState<{ id: number; fileName: string } | null>(null);
+  const [confirmBatchDeleteTarget, setConfirmBatchDeleteTarget] = useState<{
+    id: number;
+    fileName: string;
+  } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [selectedDetail, setSelectedDetail] = useState<ProductDetail | null>(null);
   const [detailCategoryId, setDetailCategoryId] = useState<string>("");
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [intelligenceTarget, setIntelligenceTarget] = useState<{
+    id: number;
+    tab: DetailTab;
+  } | null>(null);
 
   useEffect(() => {
     setFilters(createInitialFilterState(presetStatus));
     setActiveTab("list");
     setSelectedIds([]);
+    setSelectAllFiltered(false);
+    setSelectedBatch(null);
     setPage(1);
   }, [presetStatus]);
 
@@ -121,40 +137,19 @@ export function ProductsPage({
   }, [searchInput]);
 
   const activeQuery = useMemo<ProductListQuery>(() => {
-    const isUncat = filters.categoryMode === "uncategorized";
-    const categoryId =
-      !isUncat && filters.categoryMode !== "all" ? Number(filters.categoryMode) : null;
-
-    return {
+    const effectiveFilters: FilterFormState =
+      presetStatus === "all"
+        ? filters
+        : { ...filters, processingStatus: presetStatus };
+    return buildProductListQueryFromFilters(effectiveFilters, {
       search: debouncedSearch,
-      brand: filters.brand,
-      categoryId,
-      uncategorizedOnly: isUncat,
-      processingStatus: presetStatus === "all" ? filters.processingStatus : presetStatus,
-      stockStatus: filters.stockStatus,
-      priceFilter: filters.priceFilter,
-      trendDirection: filters.trendDirection,
-      competition: filters.competition,
-      minDemandScore: parseOptionalNumber(filters.minDemandScore),
-      maxDemandScore: parseOptionalNumber(filters.maxDemandScore),
-      minBusinessScore: parseOptionalNumber(filters.minBusinessScore),
-      maxBusinessScore: parseOptionalNumber(filters.maxBusinessScore),
-      minConfidence: parseOptionalNumber(filters.minConfidence),
-      maxConfidence: parseOptionalNumber(filters.maxConfidence),
-      minSearchVolume: parseOptionalInt(filters.minSearchVolume),
-      maxSearchVolume: parseOptionalInt(filters.maxSearchVolume),
-      minQoqGrowth: parseOptionalNumber(filters.minQoqGrowth),
-      maxQoqGrowth: parseOptionalNumber(filters.maxQoqGrowth),
-      minYoyGrowth: parseOptionalNumber(filters.minYoyGrowth),
-      maxYoyGrowth: parseOptionalNumber(filters.maxYoyGrowth),
-      onlyIncompleteData: filters.onlyIncompleteData,
-      onlyWithErrors: filters.onlyWithErrors,
       sortBy,
       sortDir,
       page,
       pageSize,
-    };
-  }, [debouncedSearch, filters, presetStatus, sortBy, sortDir, page, pageSize]);
+      importBatchId: selectedBatch?.id ?? null,
+    });
+  }, [debouncedSearch, filters, presetStatus, selectedBatch, sortBy, sortDir, page, pageSize]);
 
   const activeFilterCount = useMemo(
     () => countActiveFilters(filters, presetStatus),
@@ -177,6 +172,7 @@ export function ProductsPage({
       const res = await listProducts(activeQuery);
       setData(res);
       setSelectedIds([]);
+      setSelectAllFiltered(false);
     } catch (err: unknown) {
       setLoadError(err instanceof Error ? err.message : "خطا در خواندن لیست محصولات");
     } finally {
@@ -229,12 +225,14 @@ export function ProductsPage({
   };
 
   const toggleSelectRow = (id: number) => {
+    setSelectAllFiltered(false);
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
 
   const toggleSelectAllOnPage = () => {
+    setSelectAllFiltered(false);
     if (!data || data.items.length === 0) {
       return;
     }
@@ -248,20 +246,27 @@ export function ProductsPage({
   };
 
   const handleBulkAssignCategory = async () => {
-    if (selectedIds.length === 0) {
+    if (!selectAllFiltered && selectedIds.length === 0) {
       return;
     }
     setIsAssigning(true);
     try {
-      const updated = await assignProductsCategory({
-        productIds: selectedIds,
-        categoryId: bulkCategoryId ? Number(bulkCategoryId) : null,
-      });
+      const catId = bulkCategoryId ? Number(bulkCategoryId) : null;
+      const updated = selectAllFiltered
+        ? await assignProductsCategoryByFilter({
+            query: activeQuery,
+            categoryId: catId,
+          })
+        : await assignProductsCategory({
+            productIds: selectedIds,
+            categoryId: catId,
+          });
       addToast({
         title: `دسته‌بندی ${formatNumber(updated, numeralStyle)} محصول به‌روزرسانی شد`,
         tone: "success",
       });
       setSelectedIds([]);
+      setSelectAllFiltered(false);
       await Promise.all([fetchList(), loadFilterOptions()]);
       onDatabaseChanged();
     } catch (err: unknown) {
@@ -302,9 +307,72 @@ export function ProductsPage({
   };
 
   const handleSubmoduleChange = () => {
+    setCatalogRefreshTick((t) => t + 1);
     loadFilterOptions();
     fetchList();
     onDatabaseChanged();
+  };
+
+  const handleInPlaceSubmoduleChange = () => {
+    loadFilterOptions();
+    fetchList();
+    onDatabaseChanged();
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    setConfirmBulkDeleteOpen(false);
+    if (!selectAllFiltered && selectedIds.length === 0) return;
+
+    setIsDeleting(true);
+    try {
+      const res = selectAllFiltered
+        ? await deleteProductsByFilter(activeQuery)
+        : await deleteProducts(selectedIds);
+      addToast({
+        title: res.message,
+        tone: "warning",
+      });
+      setSelectedIds([]);
+      setSelectAllFiltered(false);
+      await Promise.all([fetchList(), loadFilterOptions()]);
+      onDatabaseChanged();
+    } catch (err: unknown) {
+      addToast({
+        title: "خطا در حذف محصولات انتخاب‌شده",
+        description: err instanceof Error ? err.message : "خطای نامشخص",
+        tone: "error",
+      });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleConfirmDeleteFilteredBatch = async () => {
+    if (!confirmBatchDeleteTarget) return;
+    const target = confirmBatchDeleteTarget;
+    setConfirmBatchDeleteTarget(null);
+    setIsDeleting(true);
+    try {
+      const res = await deleteImportBatch(target.id);
+      addToast({
+        title: res.message,
+        tone: "warning",
+      });
+      if (selectedBatch?.id === target.id) {
+        setSelectedBatch(null);
+      }
+      setPage(1);
+      await Promise.all([fetchList(), loadFilterOptions()]);
+      onDatabaseChanged();
+    } catch (err: unknown) {
+      addToast({
+        title: "خطا در حذف لیست واردشده",
+        description: err instanceof Error ? err.message : "خطای نامشخص",
+        tone: "error",
+      });
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   const categories = filterOptions?.categories ?? [];
@@ -332,7 +400,7 @@ export function ProductsPage({
               )}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              فیلترهای ترکیبی بدون تغییر بانک اصلی، مرتب‌سازی سمت دیتابیس و خروجی دقیق Excel/CSV
+              فیلترهای ترکیبی بدون تغییر بانک اصلی، پالایش هوشمند، مرتب‌سازی سمت دیتابیس و خروجی دقیق Excel/CSV
             </p>
           </div>
 
@@ -345,7 +413,10 @@ export function ProductsPage({
                   disabled={isLoading}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
                 >
-                  <Icon name="refresh" className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                  <Icon
+                    name="refresh"
+                    className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`}
+                  />
                   بروزرسانی
                 </button>
 
@@ -359,6 +430,14 @@ export function ProductsPage({
                 </button>
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => setBatchesOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-rose-500/40 text-rose-700 dark:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 transition-colors"
+            >
+              مدیریت / حذف لیست‌های واردشده
+            </button>
 
             <button
               type="button"
@@ -386,6 +465,17 @@ export function ProductsPage({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab("cleaner")}
+              className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${
+                activeTab === "cleaner"
+                  ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`}
+            >
+              پالایش هوشمند (حذف نامرتبط)
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab("categories")}
               className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${
                 activeTab === "categories"
@@ -410,10 +500,12 @@ export function ProductsPage({
         )}
       </section>
 
-      {activeTab === "categories" ? (
-        <CategoriesPanel onChanged={handleSubmoduleChange} />
+      {activeTab === "cleaner" ? (
+        <CatalogCleanerPanel key={catalogRefreshTick} onChanged={handleInPlaceSubmoduleChange} />
+      ) : activeTab === "categories" ? (
+        <CategoriesPanel key={catalogRefreshTick} onChanged={handleInPlaceSubmoduleChange} />
       ) : activeTab === "dedup" ? (
-        <DedupPanel onChanged={handleSubmoduleChange} />
+        <DedupPanel key={catalogRefreshTick} onChanged={handleSubmoduleChange} />
       ) : (
         <>
           <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
@@ -450,6 +542,40 @@ export function ProductsPage({
               )}
 
               <select
+                value={
+                  ["", "40", "60", "75", "90"].includes(filters.minConfidence) &&
+                  !filters.maxConfidence
+                    ? filters.minConfidence
+                    : "__custom__"
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "__custom__") return;
+                  setFilters((prev) => ({
+                    ...prev,
+                    minConfidence: val,
+                    maxConfidence: "",
+                  }));
+                  setPage(1);
+                }}
+                aria-label="فیلتر اطمینان داده"
+                className="px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+              >
+                <option value="">اطمینان داده: همه</option>
+                <option value="40">اطمینان داده: ≥ ۴۰٪</option>
+                <option value="60">اطمینان داده: ≥ ۶۰٪</option>
+                <option value="75">اطمینان داده: ≥ ۷۵٪</option>
+                <option value="90">اطمینان داده: ≥ ۹۰٪</option>
+                {(!["", "40", "60", "75", "90"].includes(filters.minConfidence) ||
+                  Boolean(filters.maxConfidence)) && (
+                  <option value="__custom__">
+                    اطمینان داده: بازه سفارشی ({filters.minConfidence || "۰"} تا{" "}
+                    {filters.maxConfidence || "۱۰۰"}٪)
+                  </option>
+                )}
+              </select>
+
+              <select
                 value={sortBy}
                 onChange={(e) => {
                   setSortBy(e.target.value);
@@ -461,6 +587,7 @@ export function ProductsPage({
                 <option value="name">مرتب‌سازی: نام محصول</option>
                 <option value="demand_score">مرتب‌سازی: Demand Score</option>
                 <option value="business_score">مرتب‌سازی: Business Opportunity</option>
+                <option value="data_confidence">مرتب‌سازی: اطمینان داده</option>
                 <option value="search_volume">مرتب‌سازی: حجم جستجو</option>
                 <option value="yoy_growth">مرتب‌سازی: رشد سالانه YoY</option>
                 <option value="qoq_growth">مرتب‌سازی: رشد سه‌ماهه QoQ</option>
@@ -513,6 +640,7 @@ export function ProductsPage({
               }}
               onReset={() => {
                 setFilters(createInitialFilterState(presetStatus));
+                setSelectedBatch(null);
                 setSearchInput("");
                 setSortBy("id");
                 setSortDir("desc");
@@ -525,11 +653,63 @@ export function ProductsPage({
               }}
             />
 
-            {selectedIds.length > 0 && (
-              <div className="rounded-xl bg-teal-500/10 border border-teal-500/30 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <span className="font-semibold text-teal-700 dark:text-teal-300">
-                  {formatNumber(selectedIds.length, numeralStyle)} محصول انتخاب شده است
+            {selectedBatch && (
+              <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="font-semibold text-sky-700 dark:text-sky-300">
+                  در حال نمایش محصولات لیست «<span dir="ltr">{selectedBatch.fileName}</span>» (بسته #{formatNumber(selectedBatch.id, numeralStyle)})
                 </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={() => setConfirmBatchDeleteTarget(selectedBatch)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium disabled:opacity-50"
+                  >
+                    حذف کامل این لیست
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedBatch(null);
+                      setPage(1);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+                  >
+                    نمایش همه محصولات
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(selectedIds.length > 0 || selectAllFiltered) && (
+              <div className="rounded-xl bg-teal-500/10 border border-teal-500/30 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-teal-700 dark:text-teal-300">
+                    {selectAllFiltered
+                      ? `تمام ${formatNumber(data?.total ?? 0, numeralStyle)} محصول منطبق با فیلتر در همه صفحات انتخاب شده‌اند`
+                      : `${formatNumber(selectedIds.length, numeralStyle)} محصول انتخاب شده است`}
+                  </span>
+                  {allOnPageSelected &&
+                    !selectAllFiltered &&
+                    (data?.total ?? 0) > (data?.items.length ?? 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectAllFiltered(true)}
+                        className="px-2.5 py-1 rounded-lg bg-teal-600/15 text-teal-800 dark:text-teal-200 border border-teal-500/40 hover:bg-teal-600/25 font-medium"
+                      >
+                        انتخاب تمام {formatNumber(data?.total ?? 0, numeralStyle)} محصولِ فیلترشده در همه صفحات
+                      </button>
+                    )}
+                  {selectAllFiltered && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectAllFiltered(false)}
+                      className="px-2.5 py-1 rounded-lg border border-teal-500/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10"
+                    >
+                      محدود به صفحه فعلی
+                    </button>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     value={bulkCategoryId}
@@ -545,7 +725,7 @@ export function ProductsPage({
                   </select>
                   <button
                     type="button"
-                    disabled={isAssigning}
+                    disabled={isAssigning || isDeleting}
                     onClick={handleBulkAssignCategory}
                     className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-medium disabled:opacity-50"
                   >
@@ -553,7 +733,54 @@ export function ProductsPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedIds([])}
+                    disabled={isAssigning || isDeleting}
+                    onClick={async () => {
+                      try {
+                        const targetIds = selectAllFiltered
+                          ? await listFilteredProductIds(activeQuery)
+                          : selectedIds;
+                        if (targetIds.length === 0) return;
+                        const res = await addProductsToStockingList({
+                          productIds: targetIds,
+                          defaultNote: "",
+                          priority: "medium",
+                        });
+                        addToast({
+                          title: "به لیست موجودکردن در سایت اضافه شد",
+                          description: `${formatNumber(res.addedCount, numeralStyle)} محصول جدید ثبت شد (کل لیست: ${formatNumber(res.totalInList, numeralStyle)}).`,
+                          tone: "success",
+                        });
+                      } catch (err: unknown) {
+                        addToast({
+                          title: "خطا در افزودن به لیست موجودی",
+                          description: err instanceof Error ? err.message : "خطای نامشخص",
+                          tone: "error",
+                        });
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-medium disabled:opacity-50"
+                  >
+                    افزودن به لیست موجودی
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isAssigning || isDeleting}
+                    onClick={() => setConfirmBulkDeleteOpen(true)}
+                    className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium disabled:opacity-50"
+                  >
+                    {isDeleting
+                      ? "در حال حذف..."
+                      : selectAllFiltered
+                      ? "حذف کل نتایج فیلتر"
+                      : "حذف انتخاب‌شده‌ها"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={() => {
+                      setSelectedIds([]);
+                      setSelectAllFiltered(false);
+                    }}
                     className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
                   >
                     لغو انتخاب
@@ -605,6 +832,11 @@ export function ProductsPage({
                       </button>
                     </th>
                     <th className="px-3 py-3 font-semibold whitespace-nowrap">
+                      <button type="button" onClick={() => handleSort("data_confidence")} className="hover:text-teal-500">
+                        اطمینان داده{renderSortIndicator("data_confidence")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-3 font-semibold whitespace-nowrap">
                       <button type="button" onClick={() => handleSort("search_volume")} className="hover:text-teal-500">
                         حجم جستجو{renderSortIndicator("search_volume")}
                       </button>
@@ -626,7 +858,7 @@ export function ProductsPage({
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {!data || data.items.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="px-6 py-12 text-center text-slate-500 dark:text-slate-400">
+                      <td colSpan={12} className="px-6 py-12 text-center text-slate-500 dark:text-slate-400">
                         {isLoading
                           ? "در حال بارگذاری محصولات از دیتابیس..."
                           : "محصولی مطابق فیلترهای انتخاب‌شده یافت نشد."}
@@ -680,6 +912,23 @@ export function ProductsPage({
                               ? formatNumber(Math.round(item.demandScore), numeralStyle)
                               : "—"}
                           </td>
+                          <td className="px-3 py-3 whitespace-nowrap text-xs">
+                            {item.dataConfidenceScore !== null ? (
+                              <span
+                                className={`font-medium ${
+                                  item.dataConfidenceScore >= 75
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : item.dataConfidenceScore >= 50
+                                    ? "text-amber-600 dark:text-amber-400"
+                                    : "text-rose-600 dark:text-rose-400"
+                                }`}
+                              >
+                                {formatNumber(Math.round(item.dataConfidenceScore), numeralStyle)}٪
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
                           <td className="px-3 py-3 whitespace-nowrap">
                             {formatNumber(item.avgMonthlySearches, numeralStyle)}
                           </td>
@@ -706,14 +955,23 @@ export function ProductsPage({
                             <StatusBadge label={statusMeta.label} tone={statusMeta.tone} dot />
                           </td>
                           <td className="px-3 py-3 whitespace-nowrap">
-                            <button
-                              type="button"
-                              disabled={loadingDetail}
-                              onClick={() => handleOpenDetail(item.id)}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
-                            >
-                              جزئیات
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={loadingDetail}
+                                onClick={() => handleOpenDetail(item.id)}
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
+                              >
+                                جزئیات
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIntelligenceTarget({ id: item.id, tab: "score" })}
+                                className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-medium"
+                              >
+                                پرونده کامل
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -777,6 +1035,28 @@ export function ProductsPage({
           setPage(1);
           handleSubmoduleChange();
         }}
+        onBatchDeleted={() => {
+          setSelectedBatch(null);
+          setPage(1);
+          handleSubmoduleChange();
+        }}
+      />
+
+      <ImportBatchesModal
+        open={batchesOpen}
+        onClose={() => setBatchesOpen(false)}
+        onBatchDeleted={(deletedId) => {
+          if (selectedBatch?.id === deletedId) {
+            setSelectedBatch(null);
+          }
+          setPage(1);
+          handleSubmoduleChange();
+        }}
+        onFilterByBatch={(batch) => {
+          setActiveTab("list");
+          setSelectedBatch(batch);
+          setPage(1);
+        }}
       />
 
       <ExportModal
@@ -800,13 +1080,26 @@ export function ProductsPage({
                   شناسه داخلی: #{formatNumber(selectedDetail.product.id, numeralStyle)}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedDetail(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <Icon name="close" className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pid = selectedDetail.product.id;
+                    setSelectedDetail(null);
+                    setIntelligenceTarget({ id: pid, tab: "score" });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-medium"
+                >
+                  پرونده کامل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDetail(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <Icon name="close" className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="p-5 overflow-y-auto space-y-5 text-xs">
@@ -902,6 +1195,47 @@ export function ProductsPage({
           </div>
         </div>
       )}
+
+      <ProductIntelligenceModal
+        productId={intelligenceTarget?.id ?? null}
+        initialTab={intelligenceTarget?.tab ?? "score"}
+        onClose={() => setIntelligenceTarget(null)}
+        onUpdated={handleSubmoduleChange}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteOpen}
+        title={
+          selectAllFiltered
+            ? "تأیید حذف کل محصولات فیلترشده"
+            : "تأیید حذف محصولات انتخاب‌شده"
+        }
+        description={
+          selectAllFiltered
+            ? `تمام ${formatNumber(data?.total ?? 0, numeralStyle)} محصول منطبق با فیلترهای فعلی در همه صفحات به همراه منابع، امتیازها و سوابق وابسته به‌طور کامل از دیتابیس حذف خواهند شد. آیا از اجرای حذف مطمئن هستید؟`
+            : `تعداد ${formatNumber(selectedIds.length, numeralStyle)} محصول انتخاب‌شده به همراه منابع، امتیازها و سوابق وابسته به‌طور کامل از دیتابیس حذف خواهند شد. آیا از حذف مطمئن هستید؟`
+        }
+        confirmLabel={
+          selectAllFiltered
+            ? "بله، حذف کل محصولات فیلترشده"
+            : "بله، حذف محصولات انتخاب‌شده"
+        }
+        cancelLabel="انصراف"
+        tone="danger"
+        onConfirm={handleConfirmBulkDelete}
+        onCancel={() => setConfirmBulkDeleteOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmBatchDeleteTarget !== null}
+        title={`حذف کامل لیست «${confirmBatchDeleteTarget?.fileName ?? ""}»`}
+        description="تمام محصولات این فایل واردشده همراه با منابع، امتیازها، تحلیل‌های AI، صف‌های متوقف/خطاها و دسته‌های اختصاصی آن به‌طور کامل حذف می‌شوند. آیا مطمئن هستید؟"
+        confirmLabel="بله، حذف کامل لیست"
+        cancelLabel="انصراف"
+        tone="danger"
+        onConfirm={handleConfirmDeleteFilteredBatch}
+        onCancel={() => setConfirmBatchDeleteTarget(null)}
+      />
     </div>
   );
 }

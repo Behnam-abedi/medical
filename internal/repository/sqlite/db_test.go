@@ -36,8 +36,8 @@ func TestOpen_AppliesWALForeignKeysAndMigrations(t *testing.T) {
 	if !status.ForeignKeysEnabled {
 		t.Error("تنظیم foreign_keys باید فعال باشد")
 	}
-	if status.SchemaVersion != 7 {
-		t.Errorf("نسخه Schema باید 7 باشد ولی %d دریافت شد", status.SchemaVersion)
+	if status.SchemaVersion != 19 {
+		t.Errorf("نسخه Schema باید 19 باشد ولی %d دریافت شد", status.SchemaVersion)
 	}
 	if status.ActiveScoringVersion != "v1.0.0" {
 		t.Errorf("نسخه پایه امتیازدهی باید v1.0.0 باشد ولی %q دریافت شد", status.ActiveScoringVersion)
@@ -56,8 +56,8 @@ func TestMigrations_DownAndUpReversibility(t *testing.T) {
 	}
 	defer database.Close()
 
-	// بازگشت مایگریشن‌های ۷ تا ۱
-	for step := 7; step >= 1; step-- {
+	// بازگشت مایگریشن‌های ۱۹ تا ۱
+	for step := 19; step >= 1; step-- {
 		if err := database.MigrateDown(); err != nil {
 			t.Fatalf("خطا در بازگشت Migration %d (Down): %v", step, err)
 		}
@@ -82,7 +82,7 @@ func TestMigrations_DownAndUpReversibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("خطا در وضعیت پس از Up مجدد: %v", err)
 	}
-	if status.SchemaVersion != 7 || status.ActiveScoringVersion != "v1.0.0" {
+	if status.SchemaVersion != 19 || status.ActiveScoringVersion != "v1.0.0" {
 		t.Errorf("وضعیت پس از بازگشت و اجرای مجدد نامعتبر است: %+v", status)
 	}
 }

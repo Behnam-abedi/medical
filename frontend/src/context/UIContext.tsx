@@ -7,7 +7,16 @@ import {
   type ReactNode,
 } from "react";
 import type { NavRouteId } from "../types/navigation";
-import type { NumeralStyle } from "../utils/format";
+import {
+  getProxySettings,
+  saveProxySettings,
+  type ProxyConfig,
+} from "../lib/settingsBridge";
+import {
+  setActiveCalendarMode,
+  type CalendarMode,
+  type NumeralStyle,
+} from "../utils/format";
 
 export type ThemeMode = "dark" | "light";
 export type ToastTone = "success" | "error" | "warning" | "info";
@@ -26,6 +35,14 @@ interface UIContextValue {
   numeralStyle: NumeralStyle;
   setNumeralStyle: (style: NumeralStyle) => void;
   toggleNumeralStyle: () => void;
+  calendarMode: CalendarMode;
+  setCalendarMode: (mode: CalendarMode) => void;
+  toggleCalendarMode: () => void;
+  proxyConfig: ProxyConfig | null;
+  isTogglingProxy: boolean;
+  refreshProxyConfig: () => Promise<void>;
+  toggleProxyEnabled: () => Promise<void>;
+  syncProxyConfig: (cfg: ProxyConfig) => void;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
@@ -40,6 +57,7 @@ interface UIContextValue {
 const STORAGE_KEYS = {
   theme: "medmarket_theme",
   numerals: "medmarket_numerals",
+  calendar: "medmarket_calendar",
   sidebar: "medmarket_sidebar_collapsed",
 } as const;
 
@@ -54,12 +72,34 @@ export function UIProvider({ children }: { children: ReactNode }) {
     return localStorage.getItem(STORAGE_KEYS.numerals) === "en" ? "en" : "fa";
   });
 
+  const [calendarMode, setCalendarModeState] = useState<CalendarMode>(() => {
+    return localStorage.getItem(STORAGE_KEYS.calendar) === "gregorian"
+      ? "gregorian"
+      : "jalali";
+  });
+
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(() => {
     return localStorage.getItem(STORAGE_KEYS.sidebar) === "true";
   });
 
+  const [proxyConfig, setProxyConfig] = useState<ProxyConfig | null>(null);
+  const [isTogglingProxy, setIsTogglingProxy] = useState(false);
+
   const [activeRoute, setActiveRoute] = useState<NavRouteId>("dashboard");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const refreshProxyConfig = useCallback(async () => {
+    try {
+      const cfg = await getProxySettings();
+      setProxyConfig(cfg);
+    } catch {
+      // خارج از محیط Wails یا هنگام قطع موقت هسته، مقدار قبلی حفظ می‌شود
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshProxyConfig();
+  }, [refreshProxyConfig]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -74,6 +114,11 @@ export function UIProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.numerals, numeralStyle);
   }, [numeralStyle]);
+
+  useEffect(() => {
+    setActiveCalendarMode(calendarMode);
+    localStorage.setItem(STORAGE_KEYS.calendar, calendarMode);
+  }, [calendarMode]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.sidebar, String(sidebarCollapsed));
@@ -92,12 +137,29 @@ export function UIProvider({ children }: { children: ReactNode }) {
     setNumeralStyleState((prev) => (prev === "fa" ? "en" : "fa"));
   }, []);
 
+  const setCalendarMode = useCallback((mode: CalendarMode) => {
+    setActiveCalendarMode(mode);
+    setCalendarModeState(mode);
+  }, []);
+
+  const toggleCalendarMode = useCallback(() => {
+    setCalendarModeState((prev) => {
+      const next: CalendarMode = prev === "jalali" ? "gregorian" : "jalali";
+      setActiveCalendarMode(next);
+      return next;
+    });
+  }, []);
+
   const setSidebarCollapsed = useCallback((collapsed: boolean) => {
     setSidebarCollapsedState(collapsed);
   }, []);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsedState((prev) => !prev);
+  }, []);
+
+  const syncProxyConfig = useCallback((cfg: ProxyConfig) => {
+    setProxyConfig(cfg);
   }, []);
 
   const removeToast = useCallback((id: string) => {
@@ -115,12 +177,53 @@ export function UIProvider({ children }: { children: ReactNode }) {
     [removeToast]
   );
 
+  const toggleProxyEnabled = useCallback(async () => {
+    if (isTogglingProxy) return;
+    setIsTogglingProxy(true);
+    try {
+      const current = proxyConfig ?? (await getProxySettings());
+      const nextEnabled = !current.enabled;
+      if (nextEnabled && (!current.host?.trim() || !current.port || current.port <= 0)) {
+        setProxyConfig(current);
+        addToast({
+          title: "تنظیمات پروکسی کامل نیست",
+          description: "ابتدا آدرس سرور (Host) و پورت پروکسی را در تنظیمات وارد کنید.",
+          tone: "warning",
+        });
+        setActiveRoute("settings");
+        return;
+      }
+      const saved = await saveProxySettings({
+        ...current,
+        enabled: nextEnabled,
+      });
+      setProxyConfig(saved);
+      addToast({
+        title: saved.enabled
+          ? `پروکسی روشن شد (${saved.protocol.toUpperCase()} — ${saved.host}:${saved.port})`
+          : "پروکسی خاموش شد (اتصال مستقیم)",
+        tone: saved.enabled ? "success" : "info",
+      });
+    } catch (err: unknown) {
+      addToast({
+        title: "خطا در تغییر وضعیت پروکسی",
+        description: err instanceof Error ? err.message : "خطای نامشخص",
+        tone: "error",
+      });
+    } finally {
+      setIsTogglingProxy(false);
+    }
+  }, [isTogglingProxy, proxyConfig, addToast]);
+
   const resetUIPreferences = useCallback(() => {
     setThemeState("dark");
     setNumeralStyleState("fa");
+    setActiveCalendarMode("jalali");
+    setCalendarModeState("jalali");
     setSidebarCollapsedState(false);
     localStorage.removeItem(STORAGE_KEYS.theme);
     localStorage.removeItem(STORAGE_KEYS.numerals);
+    localStorage.removeItem(STORAGE_KEYS.calendar);
     localStorage.removeItem(STORAGE_KEYS.sidebar);
   }, []);
 
@@ -133,6 +236,14 @@ export function UIProvider({ children }: { children: ReactNode }) {
         numeralStyle,
         setNumeralStyle,
         toggleNumeralStyle,
+        calendarMode,
+        setCalendarMode,
+        toggleCalendarMode,
+        proxyConfig,
+        isTogglingProxy,
+        refreshProxyConfig,
+        toggleProxyEnabled,
+        syncProxyConfig,
         sidebarCollapsed,
         setSidebarCollapsed,
         toggleSidebar,

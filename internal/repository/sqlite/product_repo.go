@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -26,6 +27,11 @@ func NewProductRepository(db *Database) *ProductRepository {
 // ImportBatch محصولات را با Prepared Statement درون یک تراکنش اتمیک درج می‌کند.
 // قانون پروژه: هیچ محصولی به‌صورت خودکار با محصول دیگر ادغام نمی‌شود.
 func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.ImportRowInput) (product.ImportBatchResult, error) {
+	return r.ImportBatchWithMeta(ctx, product.ImportBatchMeta{}, rows)
+}
+
+// ImportBatchWithMeta محصولات را همراه با ثبت رکورد بسته ورود (برای پیگیری و امکان حذف مستقل فایل واردشده) درج می‌کند.
+func (r *ProductRepository) ImportBatchWithMeta(ctx context.Context, meta product.ImportBatchMeta, rows []product.ImportRowInput) (product.ImportBatchResult, error) {
 	started := time.Now()
 	result := product.ImportBatchResult{
 		TotalRows: len(rows),
@@ -38,6 +44,23 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 	}
 
 	err := r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var batchIDNull sql.NullInt64
+		fileName := strings.TrimSpace(meta.FileName)
+		if fileName != "" {
+			batchRes, batchErr := tx.ExecContext(ctx, `
+				INSERT INTO import_batches (file_name, sheet_name, default_source_site, total_rows)
+				VALUES (?, ?, ?, ?)
+			`, fileName, strings.TrimSpace(meta.SheetName), strings.TrimSpace(meta.DefaultSourceSite), len(rows))
+			if batchErr != nil {
+				return fmt.Errorf("خطا در ثبت بسته ورود فایل: %w", batchErr)
+			}
+			bid, idErr := batchRes.LastInsertId()
+			if idErr != nil {
+				return fmt.Errorf("خطا در دریافت شناسه بسته ورود: %w", idErr)
+			}
+			batchIDNull = sql.NullInt64{Int64: bid, Valid: true}
+		}
+
 		catCache := make(map[string]int64)
 		existingCats, err := tx.QueryContext(ctx, "SELECT id, slug FROM categories;")
 		if err != nil {
@@ -57,8 +80,8 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 		}
 
 		insertCatStmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO categories (name, slug, source_type, is_confirmed)
-			VALUES (?, ?, 'import', 1)
+			INSERT INTO categories (name, slug, source_type, status, is_confirmed, import_batch_id)
+			VALUES (?, ?, 'import', 'confirmed', 1, ?)
 		`)
 		if err != nil {
 			return fmt.Errorf("خطا در آماده‌سازی دستور درج دسته‌بندی: %w", err)
@@ -67,19 +90,28 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 
 		insertProdStmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO products (
-				external_code, name, normalized_name, brand, category_id, description, processing_status
-			) VALUES (?, ?, ?, ?, ?, ?, 'pending')
+				external_code, name, normalized_name, brand, category_id, raw_import_category, description, processing_status, import_batch_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
 		`)
 		if err != nil {
 			return fmt.Errorf("خطا در آماده‌سازی دستور درج محصول: %w", err)
 		}
 		defer insertProdStmt.Close()
 
+		insertProdCatStmt, err := tx.PrepareContext(ctx, `
+			INSERT OR IGNORE INTO product_categories (product_id, category_id, is_primary, source_type)
+			VALUES (?, ?, 1, 'import')
+		`)
+		if err != nil {
+			return fmt.Errorf("خطا در آماده‌سازی دستور درج اتصال دسته‌بندی محصول: %w", err)
+		}
+		defer insertProdCatStmt.Close()
+
 		insertSourceStmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO product_sources (
-				product_id, source_site, source_url, source_product_id,
+				product_id, original_product_id, source_site, source_url, source_product_id,
 				buy_price, sell_price, stock_status, raw_keywords
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`)
 		if err != nil {
 			return fmt.Errorf("خطا در آماده‌سازی دستور درج منبع محصول: %w", err)
@@ -100,12 +132,12 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 
 			var categoryID sql.NullInt64
 			catName := strings.TrimSpace(row.CategoryName)
-			if catName != "" {
+			if catName != "" && !meta.SkipAutoCreateCategories {
 				slug := textutil.MakeSlug(catName)
 				if existingID, ok := catCache[slug]; ok {
 					categoryID = sql.NullInt64{Int64: existingID, Valid: true}
 				} else {
-					res, execErr := insertCatStmt.ExecContext(ctx, catName, slug)
+					res, execErr := insertCatStmt.ExecContext(ctx, catName, slug, batchIDNull)
 					if execErr != nil {
 						return fmt.Errorf("خطا در ایجاد دسته‌بندی %q: %w", catName, execErr)
 					}
@@ -126,7 +158,9 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 				normName,
 				strings.TrimSpace(row.Brand),
 				categoryID,
+				catName,
 				strings.TrimSpace(row.Description),
+				batchIDNull,
 			)
 			if err != nil {
 				return fmt.Errorf("خطا در درج محصول %q: %w", name, err)
@@ -135,6 +169,12 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 			productID, err := prodRes.LastInsertId()
 			if err != nil {
 				return fmt.Errorf("خطا در دریافت شناسه محصول: %w", err)
+			}
+
+			if categoryID.Valid {
+				if _, linkErr := insertProdCatStmt.ExecContext(ctx, productID, categoryID.Int64); linkErr != nil {
+					return fmt.Errorf("خطا در ثبت اتصال دسته‌بندی محصول %q: %w", name, linkErr)
+				}
 			}
 
 			var buyPrice sql.NullInt64
@@ -155,6 +195,7 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 			if _, err := insertSourceStmt.ExecContext(
 				ctx,
 				productID,
+				productID,
 				strings.TrimSpace(row.SourceSite),
 				strings.TrimSpace(row.SourceURL),
 				strings.TrimSpace(row.SourceProductID),
@@ -167,6 +208,26 @@ func (r *ProductRepository) ImportBatch(ctx context.Context, rows []product.Impo
 			}
 
 			result.ImportedCount++
+		}
+
+		if batchIDNull.Valid {
+			if result.ImportedCount == 0 {
+				if _, delErr := tx.ExecContext(ctx, "DELETE FROM import_batches WHERE id = ?;", batchIDNull.Int64); delErr != nil {
+					return fmt.Errorf("خطا در پاک‌سازی بسته ورود خالی: %w", delErr)
+				}
+			} else {
+				if _, updErr := tx.ExecContext(ctx, `
+					UPDATE import_batches
+					SET imported_count = ?,
+					    skipped_empty_name_count = ?,
+					    created_categories_count = ?
+					WHERE id = ?;
+				`, result.ImportedCount, result.SkippedEmptyNameCount, result.CreatedCategoriesCount, batchIDNull.Int64); updErr != nil {
+					return fmt.Errorf("خطا در به‌روزرسانی آمار بسته ورود: %w", updErr)
+				}
+				bid := batchIDNull.Int64
+				result.ImportBatchID = &bid
+			}
 		}
 
 		return nil
@@ -192,6 +253,7 @@ const baseProductFilterJoins = `
 		ORDER BY psh2.calculated_at DESC, psh2.id DESC
 		LIMIT 1
 	)
+	LEFT JOIN product_score_details psd ON psd.score_history_id = psh.id
 `
 
 const latestCompetitionSubquery = `
@@ -217,114 +279,14 @@ func buildProductWhereClause(query product.ProductListQuery) (string, []any) {
 		args = append(args, likeRaw, likeNorm, likeRaw, likeRaw)
 	}
 
-	if brand := strings.TrimSpace(query.Brand); brand != "" && brand != "all" {
-		if brand == "__empty__" {
-			whereParts = append(whereParts, "TRIM(p.brand) = ''")
-		} else {
-			whereParts = append(whereParts, "LOWER(TRIM(p.brand)) = LOWER(TRIM(?))")
-			args = append(args, brand)
-		}
+	if query.ImportBatchID != nil && *query.ImportBatchID > 0 {
+		whereParts = append(whereParts, "p.import_batch_id = ?")
+		args = append(args, *query.ImportBatchID)
 	}
 
-	if query.UncategorizedOnly {
-		whereParts = append(whereParts, "p.category_id IS NULL")
-	} else if query.CategoryID != nil && *query.CategoryID > 0 {
-		whereParts = append(whereParts, "p.category_id = ?")
-		args = append(args, *query.CategoryID)
-	}
-
-	if status := strings.TrimSpace(query.ProcessingStatus); status != "" && status != "all" {
-		whereParts = append(whereParts, "p.processing_status = ?")
-		args = append(args, status)
-	}
-
-	if stock := strings.TrimSpace(query.StockStatus); stock != "" && stock != "all" {
-		whereParts = append(whereParts, "COALESCE(ps.stock_status, 'unknown') = ?")
-		args = append(args, stock)
-	}
-
-	switch strings.TrimSpace(query.PriceFilter) {
-	case "with_price":
-		whereParts = append(whereParts, "ps.sell_price IS NOT NULL")
-	case "without_price":
-		whereParts = append(whereParts, "ps.sell_price IS NULL")
-	}
-
-	if trend := strings.TrimSpace(query.TrendDirection); trend != "" && trend != "all" {
-		if trend == "insufficient_data" {
-			whereParts = append(whereParts, "(psh.id IS NULL OR psh.trend_direction = 'insufficient_data')")
-		} else {
-			whereParts = append(whereParts, "psh.trend_direction = ?")
-			args = append(args, trend)
-		}
-	}
-
-	if comp := strings.ToLower(strings.TrimSpace(query.Competition)); comp != "" && comp != "all" {
-		whereParts = append(whereParts, latestCompetitionSubquery+" = ?")
-		args = append(args, comp)
-	}
-
-	if query.MinDemandScore != nil {
-		whereParts = append(whereParts, "psh.demand_score IS NOT NULL AND psh.demand_score >= ?")
-		args = append(args, *query.MinDemandScore)
-	}
-	if query.MaxDemandScore != nil {
-		whereParts = append(whereParts, "psh.demand_score IS NOT NULL AND psh.demand_score <= ?")
-		args = append(args, *query.MaxDemandScore)
-	}
-
-	if query.MinBusinessScore != nil {
-		whereParts = append(whereParts, "psh.business_opportunity_score IS NOT NULL AND psh.business_opportunity_score >= ?")
-		args = append(args, *query.MinBusinessScore)
-	}
-	if query.MaxBusinessScore != nil {
-		whereParts = append(whereParts, "psh.business_opportunity_score IS NOT NULL AND psh.business_opportunity_score <= ?")
-		args = append(args, *query.MaxBusinessScore)
-	}
-
-	if query.MinConfidence != nil {
-		whereParts = append(whereParts, "psh.id IS NOT NULL AND psh.data_confidence_score >= ?")
-		args = append(args, *query.MinConfidence)
-	}
-	if query.MaxConfidence != nil {
-		whereParts = append(whereParts, "psh.id IS NOT NULL AND psh.data_confidence_score <= ?")
-		args = append(args, *query.MaxConfidence)
-	}
-
-	if query.MinSearchVolume != nil {
-		whereParts = append(whereParts, "psh.avg_monthly_searches IS NOT NULL AND psh.avg_monthly_searches >= ?")
-		args = append(args, *query.MinSearchVolume)
-	}
-	if query.MaxSearchVolume != nil {
-		whereParts = append(whereParts, "psh.avg_monthly_searches IS NOT NULL AND psh.avg_monthly_searches <= ?")
-		args = append(args, *query.MaxSearchVolume)
-	}
-
-	if query.MinQoQGrowth != nil {
-		whereParts = append(whereParts, "psh.qoq_growth_pct IS NOT NULL AND psh.qoq_growth_pct >= ?")
-		args = append(args, *query.MinQoQGrowth)
-	}
-	if query.MaxQoQGrowth != nil {
-		whereParts = append(whereParts, "psh.qoq_growth_pct IS NOT NULL AND psh.qoq_growth_pct <= ?")
-		args = append(args, *query.MaxQoQGrowth)
-	}
-
-	if query.MinYoYGrowth != nil {
-		whereParts = append(whereParts, "psh.yoy_growth_pct IS NOT NULL AND psh.yoy_growth_pct >= ?")
-		args = append(args, *query.MinYoYGrowth)
-	}
-	if query.MaxYoYGrowth != nil {
-		whereParts = append(whereParts, "psh.yoy_growth_pct IS NOT NULL AND psh.yoy_growth_pct <= ?")
-		args = append(args, *query.MaxYoYGrowth)
-	}
-
-	if query.OnlyIncompleteData {
-		whereParts = append(whereParts, "(psh.id IS NULL OR psh.data_confidence_score < 60 OR psh.demand_score IS NULL OR psh.trend_direction = 'insufficient_data')")
-	}
-
-	if query.OnlyWithErrors {
-		whereParts = append(whereParts, "(p.processing_status = 'failed' OR EXISTS (SELECT 1 FROM error_records er WHERE er.product_id = p.id AND er.status IN ('open', 'retrying')))")
-	}
+	appendAdvancedProductFilterSQL(query.ToAdvancedFilter(), &whereParts, &args, advancedFilterSQLOptions{
+		CompetitionExprSQL: latestCompetitionSubquery,
+	})
 
 	return "WHERE " + strings.Join(whereParts, " AND "), args
 }
@@ -362,6 +324,35 @@ func buildProductOrderBy(sortBy string, sortDir string) string {
 	}
 }
 
+// buildMinimalProductCountJoins فقط JOINهایی را برای کوئری COUNT(*) اضافه می‌کند که در شرط WHERE واقعاً ارجاع شده‌اند.
+// از آنجا که تمام JOINهای baseProductFilterJoins از نوع ۱-به-۱ و LEFT JOIN هستند، حذف JOINهای بلااستفاده روی تعداد کل تأثیری ندارد
+// ولی زمان شمارش کاتالوگ ۲۳٬۰۰۰ محصولی را از چند ثانیه به چند میلی‌ثانیه کاهش می‌دهد.
+func buildMinimalProductCountJoins(whereClause string) string {
+	var b strings.Builder
+	b.WriteString("FROM products p\n")
+	if strings.Contains(whereClause, "c.") {
+		b.WriteString("LEFT JOIN categories c ON c.id = p.category_id\n")
+	}
+	if strings.Contains(whereClause, "ps.") {
+		b.WriteString(`LEFT JOIN product_sources ps ON ps.id = (
+			SELECT MIN(s1.id) FROM product_sources s1 WHERE s1.product_id = p.id
+		)` + "\n")
+	}
+	if strings.Contains(whereClause, "psh.") || strings.Contains(whereClause, "psd.") {
+		b.WriteString(`LEFT JOIN product_scores_history psh ON psh.id = (
+			SELECT psh2.id
+			FROM product_scores_history psh2
+			WHERE psh2.product_id = p.id
+			ORDER BY psh2.calculated_at DESC, psh2.id DESC
+			LIMIT 1
+		)` + "\n")
+	}
+	if strings.Contains(whereClause, "psd.") {
+		b.WriteString("LEFT JOIN product_score_details psd ON psd.score_history_id = psh.id\n")
+	}
+	return b.String()
+}
+
 // List محصولات فعال را با فیلترهای ترکیبی پیشرفته، مرتب‌سازی و صفحه‌بندی سمت دیتابیس برمی‌گرداند.
 func (r *ProductRepository) List(ctx context.Context, query product.ProductListQuery) (product.ProductListResult, error) {
 	page := query.Page
@@ -381,7 +372,7 @@ func (r *ProductRepository) List(ctx context.Context, query product.ProductListQ
 	orderByClause := buildProductOrderBy(query.SortBy, query.SortDir)
 
 	var total int64
-	countSQL := "SELECT COUNT(*) " + baseProductFilterJoins + " " + whereClause
+	countSQL := "SELECT COUNT(*) " + buildMinimalProductCountJoins(whereClause) + " " + whereClause
 	if err := r.db.DB().QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return product.ProductListResult{}, fmt.Errorf("خطا در شمارش محصولات فیلترشده: %w", err)
 	}
@@ -728,51 +719,24 @@ func (r *ProductRepository) GetFilterOptions(ctx context.Context) (product.Filte
 	return opts, nil
 }
 
-// GetByID جزئیات کامل یک محصول به همراه تمامی منابع ثبت‌شده آن را برمی‌گرداند.
+// GetByID جزئیات کامل یک محصول به همراه تمامی منابع ثبت‌شده، وضعیت بررسی و سوابق ادغام آن را برمی‌گرداند.
 func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.ProductDetail, error) {
 	const prodSQL = `
 		SELECT
-			p.id, p.external_code, p.name, p.normalized_name, p.brand,
-			p.category_id, p.suggested_category_id, p.description, p.processing_status,
-			p.is_merged, p.merged_into_id, p.first_imported_at, p.last_processed_at,
+			p.id, p.external_code, p.name, p.normalized_name, p.brand, p.brand_id,
+			p.category_id, p.suggested_category_id, COALESCE(p.raw_import_category, ''),
+			p.description, p.processing_status,
+			p.is_merged, p.merged_into_id, p.import_batch_id,
+			COALESCE(p.ai_cat_brand_status, 'unreviewed'), p.ai_cat_brand_confidence,
+			COALESCE(p.ai_cat_brand_note, ''), p.ai_cat_brand_reviewed_at,
+			p.first_imported_at, p.last_processed_at,
 			p.created_at, p.updated_at, COALESCE(c.name, '')
 		FROM products p
 		LEFT JOIN categories c ON c.id = p.category_id
 		WHERE p.id = ?
 	`
 
-	var (
-		p              product.Product
-		catName        string
-		catID          sql.NullInt64
-		suggestedCatID sql.NullInt64
-		mergedIntoID   sql.NullInt64
-		isMergedInt    int
-		statusStr      string
-		firstImported  string
-		lastProcessed  sql.NullString
-		createdAtStr   string
-		updatedAtStr   string
-	)
-
-	err := r.db.DB().QueryRowContext(ctx, prodSQL, id).Scan(
-		&p.ID,
-		&p.ExternalCode,
-		&p.Name,
-		&p.NormalizedName,
-		&p.Brand,
-		&catID,
-		&suggestedCatID,
-		&p.Description,
-		&statusStr,
-		&isMergedInt,
-		&mergedIntoID,
-		&firstImported,
-		&lastProcessed,
-		&createdAtStr,
-		&updatedAtStr,
-		&catName,
-	)
+	p, catName, err := scanProductRow(r.db.DB().QueryRowContext(ctx, prodSQL, id))
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("محصولی با شناسه %d یافت نشد", id)
@@ -780,8 +744,118 @@ func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.Pro
 		return nil, fmt.Errorf("خطا در خواندن جزئیات محصول: %w", err)
 	}
 
+	categories, err := NewCategoryRepository(r.db).ListCategoriesForProduct(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	sources, err := r.listProductSourcesByProductID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	sourcesByID := make(map[int64]product.ProductSource, len(sources))
+	sourcesByOrigID := make(map[int64][]product.ProductSource)
+	for _, s := range sources {
+		sourcesByID[s.ID] = s
+		if s.OriginalProductID != nil && *s.OriginalProductID > 0 {
+			sourcesByOrigID[*s.OriginalProductID] = append(sourcesByOrigID[*s.OriginalProductID], s)
+		}
+	}
+
+	mergedFrom, err := r.listMergedSourceProducts(ctx, id, sourcesByID, sourcesByOrigID)
+	if err != nil {
+		return nil, err
+	}
+
+	var mergedInto *product.ProductBrief
+	if p.IsMerged && p.MergedIntoID != nil && *p.MergedIntoID > 0 {
+		var (
+			brief product.ProductBrief
+			cID   sql.NullInt64
+		)
+		if mErr := r.db.DB().QueryRowContext(ctx, `
+			SELECT p.id, p.name, p.brand, p.category_id, COALESCE(c.name, '')
+			FROM products p
+			LEFT JOIN categories c ON c.id = p.category_id
+			WHERE p.id = ?
+		`, *p.MergedIntoID).Scan(&brief.ID, &brief.Name, &brief.Brand, &cID, &brief.CategoryName); mErr == nil {
+			if cID.Valid {
+				v := cID.Int64
+				brief.CategoryID = &v
+			}
+			mergedInto = &brief
+		}
+	}
+
+	return &product.ProductDetail{
+		Product:           p,
+		CategoryName:      catName,
+		Categories:        categories,
+		Sources:           sources,
+		MergeCount:        len(mergedFrom),
+		MergedFrom:        mergedFrom,
+		MergedIntoProduct: mergedInto,
+	}, nil
+}
+
+func scanProductRow(scanner rowScanner) (product.Product, string, error) {
+	var (
+		p               product.Product
+		catName         string
+		brandID         sql.NullInt64
+		catID           sql.NullInt64
+		suggestedCatID  sql.NullInt64
+		mergedIntoID    sql.NullInt64
+		importBatchID   sql.NullInt64
+		aiCatConf       sql.NullFloat64
+		aiCatReviewedAt sql.NullString
+		isMergedInt     int
+		statusStr       string
+		firstImported   string
+		lastProcessed   sql.NullString
+		createdAtStr    string
+		updatedAtStr    string
+	)
+
+	err := scanner.Scan(
+		&p.ID,
+		&p.ExternalCode,
+		&p.Name,
+		&p.NormalizedName,
+		&p.Brand,
+		&brandID,
+		&catID,
+		&suggestedCatID,
+		&p.RawImportCategory,
+		&p.Description,
+		&statusStr,
+		&isMergedInt,
+		&mergedIntoID,
+		&importBatchID,
+		&p.AICatBrandStatus,
+		&aiCatConf,
+		&p.AICatBrandNote,
+		&aiCatReviewedAt,
+		&firstImported,
+		&lastProcessed,
+		&createdAtStr,
+		&updatedAtStr,
+		&catName,
+	)
+	if err != nil {
+		return product.Product{}, "", err
+	}
+
 	p.ProcessingStatus = common.ProcessingStatus(statusStr)
 	p.IsMerged = isMergedInt == 1
+	if strings.TrimSpace(p.AICatBrandStatus) == "" {
+		p.AICatBrandStatus = "unreviewed"
+	}
+	if brandID.Valid {
+		v := brandID.Int64
+		p.BrandID = &v
+	}
 	if catID.Valid {
 		v := catID.Int64
 		p.CategoryID = &v
@@ -794,7 +868,18 @@ func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.Pro
 		v := mergedIntoID.Int64
 		p.MergedIntoID = &v
 	}
-
+	if importBatchID.Valid {
+		v := importBatchID.Int64
+		p.ImportBatchID = &v
+	}
+	if aiCatConf.Valid {
+		v := aiCatConf.Float64
+		p.AICatBrandConfidence = &v
+	}
+	if aiCatReviewedAt.Valid && aiCatReviewedAt.String != "" {
+		t := parseSQLiteTime(aiCatReviewedAt.String)
+		p.AICatBrandReviewedAt = &t
+	}
 	p.FirstImportedAt = parseSQLiteTime(firstImported)
 	p.CreatedAt = parseSQLiteTime(createdAtStr)
 	p.UpdatedAt = parseSQLiteTime(updatedAtStr)
@@ -802,15 +887,18 @@ func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.Pro
 		t := parseSQLiteTime(lastProcessed.String)
 		p.LastProcessedAt = &t
 	}
+	return p, catName, nil
+}
 
+func (r *ProductRepository) listProductSourcesByProductID(ctx context.Context, productID int64) ([]product.ProductSource, error) {
 	sourceRows, err := r.db.DB().QueryContext(ctx, `
 		SELECT
-			id, product_id, source_site, source_url, source_product_id,
+			id, product_id, original_product_id, source_site, source_url, source_product_id,
 			buy_price, sell_price, stock_status, raw_keywords, created_at, updated_at
 		FROM product_sources
 		WHERE product_id = ?
 		ORDER BY id ASC
-	`, id)
+	`, productID)
 	if err != nil {
 		return nil, fmt.Errorf("خطا در خواندن منابع محصول: %w", err)
 	}
@@ -820,6 +908,7 @@ func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.Pro
 	for sourceRows.Next() {
 		var (
 			s          product.ProductSource
+			origProdID sql.NullInt64
 			buyPrice   sql.NullInt64
 			sellPrice  sql.NullInt64
 			createdStr string
@@ -828,6 +917,7 @@ func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.Pro
 		if err := sourceRows.Scan(
 			&s.ID,
 			&s.ProductID,
+			&origProdID,
 			&s.SourceSite,
 			&s.SourceURL,
 			&s.SourceProductID,
@@ -841,6 +931,10 @@ func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.Pro
 			return nil, fmt.Errorf("خطا در خواندن ردیف منبع: %w", err)
 		}
 
+		if origProdID.Valid {
+			v := origProdID.Int64
+			s.OriginalProductID = &v
+		}
 		if buyPrice.Valid {
 			v := buyPrice.Int64
 			s.BuyPrice = &v
@@ -853,16 +947,180 @@ func (r *ProductRepository) GetByID(ctx context.Context, id int64) (*product.Pro
 		s.UpdatedAt = parseSQLiteTime(updatedStr)
 		sources = append(sources, s)
 	}
+	return sources, sourceRows.Err()
+}
 
-	if err := sourceRows.Err(); err != nil {
-		return nil, err
+func (r *ProductRepository) listMergedSourceProducts(
+	ctx context.Context,
+	primaryID int64,
+	primarySourcesByID map[int64]product.ProductSource,
+	primarySourcesByOrigID map[int64][]product.ProductSource,
+) ([]product.MergedSourceProduct, error) {
+	rows, err := r.db.DB().QueryContext(ctx, `
+		SELECT
+			p.id, p.external_code, p.name, p.normalized_name, p.brand, p.brand_id,
+			p.category_id, p.suggested_category_id, COALESCE(p.raw_import_category, ''),
+			p.description, p.processing_status,
+			p.is_merged, p.merged_into_id, p.import_batch_id,
+			COALESCE(p.ai_cat_brand_status, 'unreviewed'), p.ai_cat_brand_confidence,
+			COALESCE(p.ai_cat_brand_note, ''), p.ai_cat_brand_reviewed_at,
+			p.first_imported_at, p.last_processed_at,
+			p.created_at, p.updated_at, COALESCE(c.name, ''),
+			h.id, h.merged_at, COALESCE(h.note, ''), COALESCE(h.snapshot_json, '')
+		FROM products p
+		LEFT JOIN categories c ON c.id = p.category_id
+		LEFT JOIN product_merge_history h ON h.id = (
+			SELECT h2.id
+			FROM product_merge_history h2
+			WHERE h2.primary_product_id = ?
+			  AND h2.merged_product_id = p.id
+			  AND h2.reverted_at IS NULL
+			ORDER BY h2.id DESC
+			LIMIT 1
+		)
+		WHERE p.merged_into_id = ? AND p.is_merged = 1
+		ORDER BY COALESCE(h.merged_at, p.updated_at) DESC, p.id ASC
+	`, primaryID, primaryID)
+	if err != nil {
+		return nil, fmt.Errorf("خطا در خواندن محصولات اولیه ادغام‌شده: %w", err)
 	}
+	defer rows.Close()
 
-	return &product.ProductDetail{
-		Product:      p,
-		CategoryName: catName,
-		Sources:      sources,
-	}, nil
+	out := make([]product.MergedSourceProduct, 0)
+	for rows.Next() {
+		var (
+			p               product.Product
+			catName         string
+			brandID         sql.NullInt64
+			catID           sql.NullInt64
+			suggestedCatID  sql.NullInt64
+			mergedIntoID    sql.NullInt64
+			importBatchID   sql.NullInt64
+			aiCatConf       sql.NullFloat64
+			aiCatReviewedAt sql.NullString
+			isMergedInt     int
+			statusStr       string
+			firstImported   string
+			lastProcessed   sql.NullString
+			createdAtStr    string
+			updatedAtStr    string
+			histID          sql.NullInt64
+			mergedAtStr     sql.NullString
+			mergeNote       string
+			snapshotJSON    string
+		)
+		if scanErr := rows.Scan(
+			&p.ID,
+			&p.ExternalCode,
+			&p.Name,
+			&p.NormalizedName,
+			&p.Brand,
+			&brandID,
+			&catID,
+			&suggestedCatID,
+			&p.RawImportCategory,
+			&p.Description,
+			&statusStr,
+			&isMergedInt,
+			&mergedIntoID,
+			&importBatchID,
+			&p.AICatBrandStatus,
+			&aiCatConf,
+			&p.AICatBrandNote,
+			&aiCatReviewedAt,
+			&firstImported,
+			&lastProcessed,
+			&createdAtStr,
+			&updatedAtStr,
+			&catName,
+			&histID,
+			&mergedAtStr,
+			&mergeNote,
+			&snapshotJSON,
+		); scanErr != nil {
+			return nil, fmt.Errorf("خطا در خواندن ردیف محصول ادغام‌شده: %w", scanErr)
+		}
+
+		p.ProcessingStatus = common.ProcessingStatus(statusStr)
+		p.IsMerged = isMergedInt == 1
+		if strings.TrimSpace(p.AICatBrandStatus) == "" {
+			p.AICatBrandStatus = "unreviewed"
+		}
+		if brandID.Valid {
+			v := brandID.Int64
+			p.BrandID = &v
+		}
+		if catID.Valid {
+			v := catID.Int64
+			p.CategoryID = &v
+		}
+		if suggestedCatID.Valid {
+			v := suggestedCatID.Int64
+			p.SuggestedCategoryID = &v
+		}
+		if mergedIntoID.Valid {
+			v := mergedIntoID.Int64
+			p.MergedIntoID = &v
+		}
+		if importBatchID.Valid {
+			v := importBatchID.Int64
+			p.ImportBatchID = &v
+		}
+		if aiCatConf.Valid {
+			v := aiCatConf.Float64
+			p.AICatBrandConfidence = &v
+		}
+		if aiCatReviewedAt.Valid && aiCatReviewedAt.String != "" {
+			t := parseSQLiteTime(aiCatReviewedAt.String)
+			p.AICatBrandReviewedAt = &t
+		}
+		p.FirstImportedAt = parseSQLiteTime(firstImported)
+		p.CreatedAt = parseSQLiteTime(createdAtStr)
+		p.UpdatedAt = parseSQLiteTime(updatedAtStr)
+		if lastProcessed.Valid && lastProcessed.String != "" {
+			t := parseSQLiteTime(lastProcessed.String)
+			p.LastProcessedAt = &t
+		}
+
+		item := product.MergedSourceProduct{
+			Product:      p,
+			CategoryName: catName,
+			MergeNote:    mergeNote,
+			Sources:      make([]product.ProductSource, 0),
+		}
+		if histID.Valid {
+			v := histID.Int64
+			item.HistoryID = &v
+		}
+		if mergedAtStr.Valid && mergedAtStr.String != "" {
+			v := mergedAtStr.String
+			item.MergedAt = &v
+		}
+
+		// تطبیق منابع متعلق به این محصول اولیه از طریق original_product_id و fallback اسنپ‌شات ادغام
+		seenSrc := make(map[int64]struct{})
+		for _, src := range primarySourcesByOrigID[p.ID] {
+			seenSrc[src.ID] = struct{}{}
+			item.Sources = append(item.Sources, src)
+		}
+		if strings.TrimSpace(snapshotJSON) != "" {
+			var snap product.MergeSnapshot
+			if json.Unmarshal([]byte(snapshotJSON), &snap) == nil {
+				for _, sid := range snap.MovedSourceIDs {
+					if _, dup := seenSrc[sid]; dup {
+						continue
+					}
+					if src, ok := primarySourcesByID[sid]; ok {
+						seenSrc[sid] = struct{}{}
+						item.Sources = append(item.Sources, src)
+					}
+				}
+			}
+		}
+
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 // CountActive تعداد کل محصولات غیرمدغم موجود در بانک را برمی‌گرداند.
@@ -872,6 +1130,84 @@ func (r *ProductRepository) CountActive(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return total, nil
+}
+
+// ListImportBatches فهرست فایل‌ها/لیست‌های محصولات واردشده را به همراه تعداد محصولات فعال باقی‌مانده برمی‌گرداند.
+func (r *ProductRepository) ListImportBatches(ctx context.Context, limit int) ([]product.ImportBatchRecord, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	rows, err := r.db.DB().QueryContext(ctx, `
+		SELECT
+			ib.id,
+			ib.file_name,
+			ib.sheet_name,
+			ib.default_source_site,
+			ib.total_rows,
+			ib.imported_count,
+			ib.skipped_empty_name_count,
+			ib.created_categories_count,
+			COUNT(CASE WHEN p.id IS NOT NULL AND p.is_merged = 0 THEN 1 END) AS active_products_count,
+			ib.created_at
+		FROM import_batches ib
+		LEFT JOIN products p ON p.import_batch_id = ib.id
+		GROUP BY ib.id
+		ORDER BY ib.id DESC
+		LIMIT ?;
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("خطا در خواندن فهرست بسته‌های ورود: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]product.ImportBatchRecord, 0)
+	for rows.Next() {
+		var item product.ImportBatchRecord
+		if scanErr := rows.Scan(
+			&item.ID,
+			&item.FileName,
+			&item.SheetName,
+			&item.DefaultSourceSite,
+			&item.TotalRows,
+			&item.ImportedCount,
+			&item.SkippedEmptyNameCount,
+			&item.CreatedCategoriesCount,
+			&item.ActiveProductsCount,
+			&item.CreatedAt,
+		); scanErr != nil {
+			return nil, fmt.Errorf("خطا در خواندن ردیف بسته ورود: %w", scanErr)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// ListIDsByQuery تمام شناسه‌های محصولات منطبق با فیلترهای فعال (در همه صفحات، مطابق ترتیب فعلی) را برمی‌گرداند.
+func (r *ProductRepository) ListIDsByQuery(ctx context.Context, query product.ProductListQuery) ([]int64, error) {
+	whereClause, args := buildProductWhereClause(query)
+	orderByClause := buildProductOrderBy(query.SortBy, query.SortDir)
+	sqlQuery := `
+		SELECT p.id
+		` + baseProductFilterJoins + `
+		` + whereClause + `
+		` + orderByClause + `
+	`
+	rows, err := r.db.DB().QueryContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("خطا در واکشی شناسه‌های محصولات فیلترشده: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0, 64)
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, fmt.Errorf("خطا در خواندن شناسه محصول فیلترشده: %w", scanErr)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func parseSQLiteTime(raw string) time.Time {

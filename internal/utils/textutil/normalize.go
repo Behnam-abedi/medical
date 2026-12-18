@@ -140,12 +140,12 @@ func NormalizeStockStatus(raw string) string {
 
 	switch {
 	case strings.Contains(norm, "ناموجود") || strings.Contains(norm, "اتمام") ||
-		norm == "out_of_stock" || norm == "outofstock" || norm == "0" || norm == "false" || norm == "no":
+		norm == "out_of_stock" || norm == "outofstock" || norm == "out of stock" || norm == "0" || norm == "false" || norm == "no":
 		return "out_of_stock"
-	case strings.Contains(norm, "موجود") || norm == "in_stock" || norm == "instock" ||
+	case strings.Contains(norm, "موجود") || norm == "in_stock" || norm == "instock" || norm == "in stock" ||
 		norm == "available" || norm == "1" || norm == "true" || norm == "yes":
 		return "in_stock"
-	case strings.Contains(norm, "تماس") || strings.Contains(norm, "سفارش") || norm == "call":
+	case strings.Contains(norm, "تماس") || strings.Contains(norm, "سفارش") || norm == "call" || norm == "call for price":
 		return "call_for_price"
 	default:
 		return strings.TrimSpace(raw)

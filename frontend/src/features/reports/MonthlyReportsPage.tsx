@@ -11,7 +11,7 @@ import {
   type MonthlyReportSummary,
 } from "../../lib/reportBridge";
 import { useUI } from "../../context/UIContext";
-import { formatDateTime, formatNumber } from "../../utils/format";
+import { formatDateTime, formatNumber, formatYearMonth } from "../../utils/format";
 import { Icon } from "../../components/Icons";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
@@ -40,7 +40,7 @@ function formatSignedDelta(
 }
 
 export function MonthlyReportsPage() {
-  const { numeralStyle, theme, addToast } = useUI();
+  const { numeralStyle, calendarMode, theme, addToast } = useUI();
 
   const [reports, setReports] = useState<MonthlyReportSummary[]>([]);
   const [activeReport, setActiveReport] = useState<MonthlyReportRecord | null>(null);
@@ -125,7 +125,7 @@ export function MonthlyReportsPage() {
       setNotes("");
       setActiveReport(created);
       addToast({
-        title: `گزارش ماهانه دوره ${created.reportMonth} تولید و آرشیو شد`,
+        title: `گزارش ماهانه دوره ${formatYearMonth(created.reportMonth, numeralStyle, calendarMode)} تولید و آرشیو شد`,
         description: `${formatNumber(created.kpis.scoredProductsCount, numeralStyle)} محصول امتیازدار و ${formatNumber(created.kpis.totalOpportunities, numeralStyle)} فرصت جدید در این اسنپ‌شات ثبت شد.`,
         tone: "success",
       });
@@ -153,6 +153,7 @@ export function MonthlyReportsPage() {
         reportId: activeReport.id,
         format,
         outputPath,
+        calendarMode,
       });
       addToast({
         title:
@@ -326,7 +327,7 @@ export function MonthlyReportsPage() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
           <label className="lg:col-span-2 space-y-1">
-            <span className="block text-slate-500">ماه گزارش (YYYY-MM)</span>
+            <span className="block text-slate-500">ماه گزارش</span>
             <input
               type="month"
               value={reportMonth}
@@ -334,6 +335,11 @@ export function MonthlyReportsPage() {
               dir="ltr"
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
             />
+            {reportMonth && (
+              <span className="block text-[10px] text-teal-600 dark:text-teal-400">
+                معادل دوره: {formatYearMonth(reportMonth, numeralStyle, calendarMode)}
+              </span>
+            )}
           </label>
 
           <label className="lg:col-span-4 space-y-1">
@@ -415,7 +421,7 @@ export function MonthlyReportsPage() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-bold text-teal-700 dark:text-teal-300" dir="ltr">
-                        {rep.reportMonth}
+                        {formatYearMonth(rep.reportMonth, numeralStyle, calendarMode)}
                       </span>
                       <span className="text-[10px] font-mono text-slate-400">
                         #{formatNumber(rep.id, numeralStyle)}
@@ -454,7 +460,11 @@ export function MonthlyReportsPage() {
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-base font-bold">{activeReport.title}</h3>
-                      <StatusBadge label={`دوره ${activeReport.reportMonth}`} tone="info" dot />
+                      <StatusBadge
+                        label={`دوره ${formatYearMonth(activeReport.reportMonth, numeralStyle, calendarMode)}`}
+                        tone="info"
+                        dot
+                      />
                       <span className="font-mono text-[11px] text-slate-400" dir="ltr">
                         {activeReport.scoringVersionTag}
                       </span>

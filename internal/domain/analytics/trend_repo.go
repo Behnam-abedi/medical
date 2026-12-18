@@ -82,14 +82,15 @@ type ProductTrendAnalysis struct {
 
 // TrendOverviewQuery پارامترهای فیلتر صفحات «محصولات صعودی»، «نزولی»، «پایدار» و تحلیل تقاضا.
 type TrendOverviewQuery struct {
-	Search            string `json:"search"`
-	TrendDirection    string `json:"trendDirection"`    // all | rising | falling | stable | insufficient_data
-	SeasonalityStatus string `json:"seasonalityStatus"` // all | seasonal | non_seasonal | insufficient_data
-	CategoryName      string `json:"categoryName"`
-	Brand             string `json:"brand"`
-	OnlyWithData      bool   `json:"onlyWithData"`
-	SortBy            string `json:"sortBy"` // adjusted_qoq | adjusted_yoy | volume | stability | confidence
-	Limit             int    `json:"limit"`
+	Search            string                 `json:"search"`
+	TrendDirection    string                 `json:"trendDirection"`    // all | rising | falling | stable | insufficient_data
+	SeasonalityStatus string                 `json:"seasonalityStatus"` // all | seasonal | non_seasonal | insufficient_data
+	CategoryName      string                 `json:"categoryName"`
+	Brand             string                 `json:"brand"`
+	OnlyWithData      bool                   `json:"onlyWithData"`
+	SortBy            string                 `json:"sortBy"` // adjusted_qoq | adjusted_yoy | volume | stability | confidence
+	Limit             int                    `json:"limit"`
+	AdvancedFilter    *common.AdvancedFilter `json:"advancedFilter,omitempty"`
 }
 
 // TrendOverviewResult خروجی نمای کلی روند تقاضای محصولات با آمار تفکیکی واقعی.
@@ -107,4 +108,5 @@ type TrendOverviewResult struct {
 type TrendRepository interface {
 	LoadProductTrendInput(ctx context.Context, productID int64) (ProductTrendInput, error)
 	LoadBatchTrendInputs(ctx context.Context, onlyWithMetrics bool, limit int) ([]ProductTrendInput, error)
+	LoadBatchTrendInputsFiltered(ctx context.Context, query TrendOverviewQuery, onlyWithMetrics bool, limit int) ([]ProductTrendInput, error)
 }

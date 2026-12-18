@@ -28,7 +28,7 @@ export function ExportModal({
   activeQuery,
   onClose,
 }: ExportModalProps) {
-  const { numeralStyle, addToast } = useUI();
+  const { numeralStyle, calendarMode, addToast } = useUI();
 
   const [columns, setColumns] = useState<ExportColumnSpec[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -106,6 +106,7 @@ export function ExportModal({
         columns: selectedKeys,
         query: activeQuery,
         outputPath: targetPath,
+        calendarMode,
       });
 
       setResult(exportRes);

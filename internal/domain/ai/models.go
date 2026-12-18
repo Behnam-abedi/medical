@@ -202,6 +202,37 @@ type BatchAnalysisResult struct {
 	Results             []AnalysisRecord `json:"results"`
 }
 
+// StartBatchAnalysisRequest ورودی اجرای پس‌زمینه و تکه‌بندی‌شده تحلیل هوشمند (مثلاً ۱۰ تا ۱۰ تا).
+type StartBatchAnalysisRequest struct {
+	ProductIDs     []int64 `json:"productIds"`
+	SkipIfAnalyzed bool    `json:"skipIfAnalyzed"`
+	ChunkSize      int     `json:"chunkSize"` // پیش‌فرض ۱۰
+}
+
+// BatchAnalysisProgress وضعیت زنده و ماندگار عملیات پس‌زمینه تحلیل هوشمند محصولات.
+type BatchAnalysisProgress struct {
+	Running            bool    `json:"running"`
+	Status             string  `json:"status"` // idle | running | paused | completed | failed
+	BatchID            string  `json:"batchId"`
+	ChunkSize          int     `json:"chunkSize"`
+	TotalProducts      int     `json:"totalProducts"`
+	ProcessedProducts  int     `json:"processedProducts"`
+	CompletedCount     int     `json:"completedCount"`
+	SkippedCount       int     `json:"skippedCount"`
+	FailedCount        int     `json:"failedCount"`
+	CurrentChunk       int     `json:"currentChunk"`
+	TotalChunks        int     `json:"totalChunks"`
+	TotalTokens        int     `json:"totalTokens"`
+	TotalCostUSD       float64 `json:"totalCostUsd"`
+	StoppedByBudget    bool    `json:"stoppedByBudget"`
+	StopReason         string  `json:"stopReason"`
+	CurrentProductName string  `json:"currentProductName"`
+	RemainingIDs       []int64 `json:"remainingIds"`
+	StartedAt          string  `json:"startedAt"`
+	UpdatedAt          string  `json:"updatedAt"`
+	ErrorMessage       string  `json:"errorMessage"`
+}
+
 // Repository قرارداد مستقل لایه دیتابیس برای ماژول AI Product Intelligence.
 type Repository interface {
 	GetSettings(ctx context.Context) (Settings, error)

@@ -4,6 +4,7 @@ export type NavRouteId =
   | "products-all"
   | "products-unprocessed"
   | "products-processed"
+  | "stocking-list"
   | "top-100"
   | "products-rising"
   | "products-falling"
@@ -146,6 +147,20 @@ export const NAV_ITEMS: NavItemConfig[] = [
       "مقایسه تاریخچه دوره‌های مختلف بدون بازنویسی داده‌های قبلی",
     ],
     dataIntegrityRule: "امتیاز تقاضا و امتیاز فرصت تجاری همیشه مستقل از یکدیگر نگهداری می‌شوند.",
+  },
+  {
+    id: "stocking-list",
+    label: "لیست موجودکردن در سایت",
+    shortDescription: "مدیریت لیست محصولات منتخب برای موجود کردن در سایت، ثبت نوت اختصاصی و خروجی PDF/HTML",
+    group: "products",
+    icon: "check",
+    targetStage: "فاز عملیاتی خرید و موجودی",
+    plannedFeatures: [
+      "انتخاب تک‌تک یا گروهی محصولات از کاتالوگ با فیلتر پیشرفته یکسان",
+      "ثبت نوت و یادداشت اختصاصی، اولویت و وضعیت برای هر محصول",
+      "خروجی مستقیم PDF و HTML فارسی (RTL) با تمام جزئیات و نوت‌ها",
+    ],
+    dataIntegrityRule: "تمام شاخص‌های نمایش‌داده‌شده در لیست و خروجی‌های PDF/HTML مستقیماً از دیتابیس واقعی خوانده می‌شوند.",
   },
   {
     id: "top-100",

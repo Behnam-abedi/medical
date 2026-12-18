@@ -25,6 +25,7 @@ import { TopProductsPage } from "./features/intelligence/TopProductsPage";
 import { OpportunitiesPage } from "./features/intelligence/OpportunitiesPage";
 import { CompareProductsPage } from "./features/intelligence/CompareProductsPage";
 import { AIIntelligencePage } from "./features/intelligence/AIIntelligencePage";
+import { StockingListPage } from "./features/stocking/StockingListPage";
 import { ModulePlaceholderPage } from "./features/common/ModulePlaceholderPage";
 
 function AppContent() {
@@ -146,6 +147,10 @@ function AppContent() {
           onDatabaseChanged={refreshDatabaseStatus}
         />
       );
+    }
+
+    if (route === "stocking-list") {
+      return <StockingListPage />;
     }
 
     if (route === "products-rising") {

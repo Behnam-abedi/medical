@@ -38,7 +38,7 @@ func exportReportToExcel(rec domainreport.MonthlyReportRecord, outputPath string
 		{"شاخص", "مقدار"},
 		{"عنوان گزارش", rec.Title},
 		{"دوره گزارش", rec.ReportMonth},
-		{"تاریخ تولید (UTC)", rec.GeneratedAt},
+		{"تاریخ تولید", rec.GeneratedAt},
 		{"نسخه الگوریتم امتیازدهی", rec.ScoringVersionTag},
 		{"حداقل آستانه اطمینان داده (٪)", rec.MinConfidence},
 		{"کل محصولات فعال کاتالوگ", rec.KPIs.TotalActiveProducts},

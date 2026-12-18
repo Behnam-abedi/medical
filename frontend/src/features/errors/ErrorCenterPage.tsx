@@ -15,6 +15,7 @@ import {
   type ErrorSummary,
   type SystemLogItem,
 } from "../../lib/bridge";
+import { clearAllErrors, deleteErrorItems } from "../../lib/errorBridge";
 import { useUI } from "../../context/UIContext";
 import { formatDateTime, formatNumber } from "../../utils/format";
 import { Icon } from "../../components/Icons";
@@ -69,6 +70,8 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
   const [detailItem, setDetailItem] = useState<ErrorRecordItem | null>(null);
   const [detailHistory, setDetailHistory] = useState<SystemLogItem[]>([]);
   const [confirmRemoveIds, setConfirmRemoveIds] = useState<number[] | null>(null);
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<number[] | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const activeQuery = useMemo<ErrorQuery>(
     () => ({
@@ -167,6 +170,55 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteIds || confirmDeleteIds.length === 0) return;
+    const ids = confirmDeleteIds;
+    setConfirmDeleteIds(null);
+    setIsBusy(true);
+    try {
+      const res = await deleteErrorItems(ids);
+      addToast({
+        title: "خطاهای انتخاب‌شده از لیست پاک شدند",
+        description: res.message,
+        tone: "warning",
+      });
+      await loadAll();
+      onDatabaseChanged();
+    } catch (err: unknown) {
+      addToast({
+        title: "خطا در پاک کردن موارد انتخاب‌شده",
+        description: err instanceof Error ? err.message : "خطای نامشخص",
+        tone: "error",
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    setConfirmClearAll(false);
+    setIsBusy(true);
+    try {
+      const res = await clearAllErrors();
+      addToast({
+        title: "لیست خطاها به‌طور کامل خالی شد",
+        description: res.message,
+        tone: "warning",
+      });
+      setPage(1);
+      await loadAll();
+      onDatabaseChanged();
+    } catch (err: unknown) {
+      addToast({
+        title: "خطا در خالی کردن لیست خطاها",
+        description: err instanceof Error ? err.message : "خطای نامشخص",
+        tone: "error",
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const handleResolveSelected = async (ids: number[]) => {
     if (ids.length === 0) return;
     setIsBusy(true);
@@ -254,7 +306,7 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
             <StatusBadge label="No Data هرگز خطا ثبت نمی‌شود" tone="info" dot />
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            طبقه‌بندی خطاهای واقعی پردازش، Retry تکی/گروهی/سراسری، خروج ایمن از صف و خروجی Excel/CSV
+            طبقه‌بندی خطاهای واقعی پردازش، Retry تکی/گروهی/سراسری، پاک‌سازی کامل لیست خطاها و خروجی Excel/CSV
           </p>
         </div>
 
@@ -266,6 +318,15 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
             className="px-3.5 py-2 rounded-xl text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-40"
           >
             Retry همه خطاهای باز ({formatNumber(summary?.openCount ?? 0, numeralStyle)})
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusy || !summary || summary.totalErrors === 0}
+            onClick={() => setConfirmClearAll(true)}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40"
+          >
+            خالی کردن کامل لیست خطاها ({formatNumber(summary?.totalErrors ?? 0, numeralStyle)})
           </button>
 
           <button
@@ -433,9 +494,17 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
                 type="button"
                 disabled={isBusy}
                 onClick={() => setConfirmRemoveIds(selectedIds)}
-                className="px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400"
+                className="px-3 py-1.5 rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-300"
               >
-                حذف از صف پردازش
+                خروج از صف (آرشیو)
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setConfirmDeleteIds(selectedIds)}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium"
+              >
+                پاک کردن دائمی از لیست
               </button>
             </div>
           </div>
@@ -530,11 +599,11 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
                           </button>
                           <button
                             type="button"
-                            disabled={isBusy || item.status === "dismissed"}
-                            onClick={() => setConfirmRemoveIds([item.id])}
-                            className="px-2 py-1 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] disabled:opacity-40"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteIds([item.id])}
+                            className="px-2 py-1 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-[11px] disabled:opacity-40"
                           >
-                            خروج از صف
+                            پاک کردن
                           </button>
                         </div>
                       </td>
@@ -545,6 +614,33 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
             </tbody>
           </table>
         </div>
+
+        {data && data.totalPages > 1 && (
+          <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+            <span className="text-slate-500">
+              صفحه {formatNumber(data.page, numeralStyle)} از {formatNumber(data.totalPages, numeralStyle)} (
+              {formatNumber(data.total, numeralStyle)} مورد)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={data.page <= 1 || isLoading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              >
+                قبلی
+              </button>
+              <button
+                type="button"
+                disabled={data.page >= data.totalPages || isLoading}
+                onClick={() => setPage((p) => p + 1)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              >
+                بعدی
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {detailItem && (
@@ -621,13 +717,35 @@ export function ErrorCenterPage({ onDatabaseChanged }: ErrorCenterPageProps) {
 
       <ConfirmDialog
         open={confirmRemoveIds !== null}
-        title="حذف از صف پردازش"
-        description="محصولات انتخاب‌شده از صف پردازش فعلی خارج می‌شوند، اما خود محصول و تاریخچه آن در بانک اصلی کاملاً حفظ خواهد شد. ادامه می‌دهید؟"
+        title="خروج از صف پردازش (آرشیو)"
+        description="محصولات انتخاب‌شده از صف پردازش خارج شده و وضعیت خطای آن‌ها به «حذف‌شده از صف» تغییر می‌کند، اما رکورد خطا برای گزارش‌گیری حفظ می‌شود. ادامه می‌دهید؟"
         confirmLabel="خروج از صف پردازش"
         cancelLabel="انصراف"
         tone="warning"
         onConfirm={handleConfirmRemove}
         onCancel={() => setConfirmRemoveIds(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteIds !== null}
+        title="پاک کردن دائمی خطاهای انتخاب‌شده"
+        description="رکوردهای خطای انتخاب‌شده به‌طور کامل از لیست مرکز خطاها حذف می‌شوند و سامانه دیگر برای محصولات مرتبط تلاش مجدد (Retry) انجام نخواهد داد. خود محصولات در کاتالوگ اصلی کاملاً حفظ می‌شوند."
+        confirmLabel="پاک کردن از لیست"
+        cancelLabel="انصراف"
+        tone="danger"
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setConfirmDeleteIds(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmClearAll}
+        title="خالی کردن کامل لیست خطاها"
+        description="تمام رکوردهای مرکز خطاها به‌طور کامل پاک می‌شوند و تمامی محصولات ناموفق از صف تلاش مجدد (Retry) خارج می‌گردند تا دیگر تلاشی برای آن‌ها انجام نشود. هیچ محصولی از بانک اصلی حذف نخواهد شد."
+        confirmLabel="تأیید و خالی کردن کامل لیست"
+        cancelLabel="انصراف"
+        tone="danger"
+        onConfirm={handleConfirmClearAll}
+        onCancel={() => setConfirmClearAll(false)}
       />
     </div>
   );

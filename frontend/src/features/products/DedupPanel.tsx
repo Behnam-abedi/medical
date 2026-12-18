@@ -16,12 +16,13 @@ import { useUI } from "../../context/UIContext";
 import { formatDateTime, formatNumber, formatToman } from "../../utils/format";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { StatusBadge } from "../../components/ui/StatusBadge";
+import { DedupAIReviewPanel } from "./DedupAIReviewPanel";
 
 interface DedupPanelProps {
   onChanged: () => void;
 }
 
-type DedupTab = "candidates" | "history";
+type DedupTab = "candidates" | "ai-review" | "history";
 
 function ProductCompareCard({
   product,
@@ -135,10 +136,10 @@ export function DedupPanel({ onChanged }: DedupPanelProps) {
   }, [addToast]);
 
   useEffect(() => {
-    if (subTab === "candidates") {
-      loadCandidates();
-    } else {
+    if (subTab === "history") {
       loadHistory();
+    } else {
+      loadCandidates();
     }
   }, [subTab, loadCandidates, loadHistory]);
 
@@ -153,7 +154,7 @@ export function DedupPanel({ onChanged }: DedupPanelProps) {
       setPage(1);
       addToast({
         title: "اسکن محصولات مشابه پایان یافت",
-        description: `${formatNumber(result.scannedProducts, numeralStyle)} محصول بررسی شد و ${formatNumber(result.pendingTotal, numeralStyle)} جفت در انتظار بررسی دستی است (هیچ ادغام خودکاری انجام نشد).`,
+        description: `${formatNumber(result.scannedProducts, numeralStyle)} محصول بررسی شد و ${formatNumber(result.pendingTotal, numeralStyle)} جفت در انتظار بررسی است.`,
         tone: "success",
       });
       await loadCandidates();
@@ -251,12 +252,13 @@ export function DedupPanel({ onChanged }: DedupPanelProps) {
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold">تشخیص هوشمند محصولات مشابه (بدون ادغام خودکار)</h3>
-              <StatusBadge label="تأیید دستی الزامی" tone="warning" dot />
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-bold">تشخیص و ادغام محصولات مشابه</h3>
+              <StatusBadge label="بررسی دستی + داوری هوشمند AI + Undo" tone="info" dot />
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              موتور تشابه‌یابی با یکسان‌سازی مفاهیم تجهیزات پزشکی، جفت‌های مشکوک را پیشنهاد می‌دهد و هیچ تغییری بدون تأیید صریح شما اعمال نمی‌شود.
+              ابتدا اسکن تشابه‌یابی را اجرا کنید، سپس جفت‌های مشابه را به‌صورت دستی یا از طریق تب
+              «داوری هوشمند با API» تأیید و رد نمایید.
             </p>
           </div>
 
@@ -301,14 +303,25 @@ export function DedupPanel({ onChanged }: DedupPanelProps) {
 
         {lastScan && (
           <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center gap-5 text-xs">
-            <span>محصولات بررسی‌شده: <strong>{formatNumber(lastScan.scannedProducts, numeralStyle)}</strong></span>
-            <span>جفت‌های مشابه یافت‌شده: <strong>{formatNumber(lastScan.matchedPairs, numeralStyle)}</strong></span>
-            <span>در انتظار تصمیم شما: <strong>{formatNumber(lastScan.pendingTotal, numeralStyle)}</strong></span>
-            <span>زمان اسکن: <strong>{formatNumber(lastScan.durationMs, numeralStyle)} ms</strong></span>
+            <span>
+              محصولات بررسی‌شده:{" "}
+              <strong>{formatNumber(lastScan.scannedProducts, numeralStyle)}</strong>
+            </span>
+            <span>
+              جفت‌های مشابه یافت‌شده:{" "}
+              <strong>{formatNumber(lastScan.matchedPairs, numeralStyle)}</strong>
+            </span>
+            <span>
+              در انتظار تصمیم:{" "}
+              <strong>{formatNumber(lastScan.pendingTotal, numeralStyle)}</strong>
+            </span>
+            <span>
+              زمان اسکن: <strong>{formatNumber(lastScan.durationMs, numeralStyle)} ms</strong>
+            </span>
           </div>
         )}
 
-        <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
           <button
             type="button"
             onClick={() => setSubTab("candidates")}
@@ -318,7 +331,18 @@ export function DedupPanel({ onChanged }: DedupPanelProps) {
                 : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
             }`}
           >
-            پیشنهادهای در انتظار بررسی ({formatNumber(candidatesData?.total ?? 0, numeralStyle)})
+            بررسی دستی پیشنهادها ({formatNumber(candidatesData?.total ?? 0, numeralStyle)})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("ai-review")}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              subTab === "ai-review"
+                ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30"
+                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            داوری و ادغام هوشمند با API ({formatNumber(candidatesData?.total ?? 0, numeralStyle)})
           </button>
           <button
             type="button"
@@ -334,7 +358,16 @@ export function DedupPanel({ onChanged }: DedupPanelProps) {
         </div>
       </section>
 
-      {subTab === "candidates" ? (
+      {subTab === "ai-review" ? (
+        <DedupAIReviewPanel
+          pendingTotal={candidatesData?.total ?? 0}
+          onApplied={() => {
+            loadCandidates();
+            loadHistory();
+            onChanged();
+          }}
+        />
+      ) : subTab === "candidates" ? (
         <section className="space-y-4">
           {!candidatesData || candidatesData.items.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center text-xs text-slate-500">

@@ -25,11 +25,12 @@ type ExportColumnSpec struct {
 
 // ExportRequest درخواست خروجی گرفتن دقیقاً مطابق فیلترهای فعال کاربر.
 type ExportRequest struct {
-	Format     string                   `json:"format"`     // "xlsx" | "csv"
-	Mode       string                   `json:"mode"`       // "combined" | "base_only" | "analytics_only" | "separate_sheets"
-	Columns    []string                 `json:"columns"`    // کلیدهای ستون‌های انتخاب‌شده
-	Query      product.ProductListQuery `json:"query"`      // دقیقاً فیلتر و مرتب‌سازی فعال جدول
-	OutputPath string                   `json:"outputPath"` // مسیر فایل مقصد
+	Format       string                   `json:"format"`       // "xlsx" | "csv"
+	Mode         string                   `json:"mode"`         // "combined" | "base_only" | "analytics_only" | "separate_sheets"
+	Columns      []string                 `json:"columns"`      // کلیدهای ستون‌های انتخاب‌شده
+	Query        product.ProductListQuery `json:"query"`        // دقیقاً فیلتر و مرتب‌سازی فعال جدول
+	OutputPath   string                   `json:"outputPath"`   // مسیر فایل مقصد
+	CalendarMode string                   `json:"calendarMode"` // "jalali" | "gregorian"
 }
 
 // ExportResult گزارش نهایی فایل خروجی ایجادشده.
@@ -136,11 +137,11 @@ func (s *ExportService) ExportProducts(ctx context.Context, req ExportRequest) (
 	sheets := make([]string, 0, 2)
 	switch format {
 	case "csv":
-		if err := writeCSVExport(outputPath, rows, selectedCols); err != nil {
+		if err := writeCSVExport(outputPath, rows, selectedCols, req.CalendarMode); err != nil {
 			return ExportResult{}, err
 		}
 	case "xlsx":
-		writtenSheets, err := writeExcelExport(outputPath, rows, selectedCols, mode)
+		writtenSheets, err := writeExcelExport(outputPath, rows, selectedCols, mode, req.CalendarMode)
 		if err != nil {
 			return ExportResult{}, err
 		}
@@ -209,7 +210,7 @@ func resolveExportColumns(requested []string, mode string) []ExportColumnSpec {
 	return picked
 }
 
-func writeCSVExport(outputPath string, rows []product.ExportRow, cols []ExportColumnSpec) error {
+func writeCSVExport(outputPath string, rows []product.ExportRow, cols []ExportColumnSpec, calendarMode string) error {
 	f, err := os.Create(outputPath)
 	if err != nil {
 		return fmt.Errorf("خطا در ساخت فایل CSV خروجی: %w", err)
@@ -233,7 +234,7 @@ func writeCSVExport(outputPath string, rows []product.ExportRow, cols []ExportCo
 	record := make([]string, len(cols))
 	for _, row := range rows {
 		for i, col := range cols {
-			record[i] = formatCellForCSV(row, col.Key)
+			record[i] = formatCellForCSV(row, col.Key, calendarMode)
 		}
 		if err := writer.Write(record); err != nil {
 			return fmt.Errorf("خطا در نوشتن ردیف CSV: %w", err)
@@ -244,7 +245,7 @@ func writeCSVExport(outputPath string, rows []product.ExportRow, cols []ExportCo
 	return writer.Error()
 }
 
-func writeExcelExport(outputPath string, rows []product.ExportRow, cols []ExportColumnSpec, mode string) ([]string, error) {
+func writeExcelExport(outputPath string, rows []product.ExportRow, cols []ExportColumnSpec, mode string, calendarMode string) ([]string, error) {
 	f := excelize.NewFile()
 	defer f.Close()
 
@@ -290,7 +291,7 @@ func writeExcelExport(outputPath string, rows []product.ExportRow, cols []Export
 		rowCells := make([]any, len(sheetCols))
 		for rIdx, row := range rows {
 			for cIdx, col := range sheetCols {
-				rowCells[cIdx] = formatCellForExcel(row, col.Key)
+				rowCells[cIdx] = formatCellForExcel(row, col.Key, calendarMode)
 			}
 			cellAddr, addrErr := excelize.CoordinatesToCellName(1, rIdx+2)
 			if addrErr != nil {
@@ -378,7 +379,7 @@ func writeExcelExport(outputPath string, rows []product.ExportRow, cols []Export
 	return writtenSheets, nil
 }
 
-func formatCellForExcel(row product.ExportRow, key string) any {
+func formatCellForExcel(row product.ExportRow, key string, calendarMode string) any {
 	switch key {
 	case "id":
 		return row.ID
@@ -413,9 +414,9 @@ func formatCellForExcel(row product.ExportRow, key string) any {
 	case "processing_status":
 		return translateProcessingStatus(row.ProcessingStatus)
 	case "first_imported_at":
-		return row.FirstImportedAt
+		return FormatDateTimeForCalendar(row.FirstImportedAt, calendarMode)
 	case "last_processed_at":
-		return row.LastProcessedAt
+		return FormatDateTimeForCalendar(row.LastProcessedAt, calendarMode)
 	case "demand_score":
 		if row.DemandScore == nil {
 			return nil
@@ -451,7 +452,7 @@ func formatCellForExcel(row product.ExportRow, key string) any {
 	case "seasonality_status":
 		return row.SeasonalityStatus
 	case "peak_month":
-		return row.PeakMonth
+		return FormatYearMonthForCalendar(row.PeakMonth, calendarMode)
 	case "competition":
 		return translateCompetition(row.Competition)
 	case "scoring_version":
@@ -461,8 +462,8 @@ func formatCellForExcel(row product.ExportRow, key string) any {
 	}
 }
 
-func formatCellForCSV(row product.ExportRow, key string) string {
-	val := formatCellForExcel(row, key)
+func formatCellForCSV(row product.ExportRow, key string, calendarMode string) string {
+	val := formatCellForExcel(row, key, calendarMode)
 	if val == nil {
 		return ""
 	}

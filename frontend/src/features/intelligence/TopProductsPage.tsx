@@ -19,6 +19,13 @@ import {
   ProductIntelligenceModal,
   type DetailTab,
 } from "../products/ProductIntelligenceModal";
+import {
+  AdvancedFilterPanel,
+  buildAdvancedFilterPayload,
+  countActiveFilters,
+  createInitialFilterState,
+  type FilterFormState,
+} from "../products/AdvancedFilterPanel";
 
 interface TopProductsPageProps {
   onDatabaseChanged: () => void;
@@ -62,14 +69,12 @@ export function TopProductsPage({ onDatabaseChanged }: TopProductsPageProps) {
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [brand, setBrand] = useState("all");
-  const [categoryId, setCategoryId] = useState<number | null>(null);
-  const [trendDirection, setTrendDirection] = useState("all");
-  const [competition, setCompetition] = useState("all");
   const [sortBy, setSortBy] = useState("business_opportunity");
   const [minConfidence, setMinConfidence] = useState(40);
+  const [advFilters, setAdvFilters] = useState<FilterFormState>(() => createInitialFilterState("all"));
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const [filters, setFilters] = useState<FilterOptions | null>(null);
+  const [filterOptions, setFilterOptions] = useState<FilterOptions | null>(null);
   const [result, setResult] = useState<TopProductsResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isScoring, setIsScoring] = useState(false);
@@ -82,22 +87,25 @@ export function TopProductsPage({ onDatabaseChanged }: TopProductsPageProps) {
 
   useEffect(() => {
     getProductFilterOptions()
-      .then((opt) => setFilters(opt))
+      .then((opt) => setFilterOptions(opt))
       .catch(() => {});
   }, []);
+
+  const activeFilterCount = useMemo(() => countActiveFilters(advFilters, "all"), [advFilters]);
 
   const loadTop = useCallback(async () => {
     setIsLoading(true);
     try {
       const res = await getTopProducts({
         search: debouncedSearch,
-        brand,
-        categoryId,
-        trendDirection,
-        competition,
+        brand: "all",
+        categoryId: null,
+        trendDirection: "all",
+        competition: "all",
         sortBy,
         minConfidence,
         limit: 100,
+        advancedFilter: buildAdvancedFilterPayload(advFilters),
       });
       setResult(res);
     } catch (err: unknown) {
@@ -109,7 +117,7 @@ export function TopProductsPage({ onDatabaseChanged }: TopProductsPageProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [debouncedSearch, brand, categoryId, trendDirection, competition, sortBy, minConfidence, addToast]);
+  }, [debouncedSearch, sortBy, minConfidence, advFilters, addToast]);
 
   useEffect(() => {
     loadTop();
@@ -282,62 +290,14 @@ export function TopProductsPage({ onDatabaseChanged }: TopProductsPageProps) {
       )}
 
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <input
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="جستجوی نام محصول یا برند..."
-            className="lg:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+            className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           />
-
-          <select
-            value={categoryId ?? ""}
-            onChange={(e) => setCategoryId(e.target.value ? Number(e.target.value) : null)}
-            className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-          >
-            <option value="">همه دسته‌بندی‌ها</option>
-            {(filters?.categories ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={brand}
-            onChange={(e) => setBrand(e.target.value)}
-            className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-          >
-            <option value="all">همه برندها</option>
-            {(filters?.brands ?? []).map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={trendDirection}
-            onChange={(e) => setTrendDirection(e.target.value)}
-            className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-          >
-            <option value="all">همه روندها</option>
-            <option value="rising">صعودی</option>
-            <option value="stable">پایدار</option>
-            <option value="falling">نزولی</option>
-          </select>
-
-          <select
-            value={competition}
-            onChange={(e) => setCompetition(e.target.value)}
-            className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-          >
-            <option value="all">همه سطوح رقابت</option>
-            <option value="low">رقابت کم</option>
-            <option value="medium">رقابت متوسط</option>
-            <option value="high">رقابت بالا</option>
-          </select>
 
           <select
             value={sortBy}
@@ -350,25 +310,52 @@ export function TopProductsPage({ onDatabaseChanged }: TopProductsPageProps) {
             <option value="volume">رتبه: حجم جستجو</option>
             <option value="margin">رتبه: حاشیه سود</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border font-medium ${
+              filtersOpen || activeFilterCount > 0
+                ? "border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300"
+                : "border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            فیلترهای پیشرفته
+            {activeFilterCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-teal-600 text-white text-[10px]">
+                {formatNumber(activeFilterCount, numeralStyle)}
+              </span>
+            )}
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5 mr-auto">
+            <span className="text-slate-500">حداقل اطمینان:</span>
+            {[40, 50, 60, 75].map((val) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setMinConfidence(val)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] ${
+                  minConfidence === val
+                    ? "border-teal-500 bg-teal-500/15 text-teal-700 dark:text-teal-300 font-semibold"
+                    : "border-slate-200 dark:border-slate-700"
+                }`}
+              >
+                {formatNumber(val, numeralStyle)}٪+
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-3">
-          <span className="text-slate-500">آستانه حداقل اطمینان داده:</span>
-          {[40, 50, 60, 75].map((val) => (
-            <button
-              key={val}
-              type="button"
-              onClick={() => setMinConfidence(val)}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] ${
-                minConfidence === val
-                  ? "border-teal-500 bg-teal-500/15 text-teal-700 dark:text-teal-300 font-semibold"
-                  : "border-slate-200 dark:border-slate-700"
-              }`}
-            >
-              {formatNumber(val, numeralStyle)}٪+
-            </button>
-          ))}
-        </div>
+        <AdvancedFilterPanel
+          open={filtersOpen}
+          presetStatus="all"
+          filters={advFilters}
+          options={filterOptions}
+          onChange={setAdvFilters}
+          onReset={() => setAdvFilters(createInitialFilterState("all"))}
+          onApplyTopGrowthSort={() => setSortBy("growth_qoq")}
+        />
       </section>
 
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">

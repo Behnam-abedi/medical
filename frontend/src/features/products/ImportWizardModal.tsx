@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  deleteImportBatch,
   importProductsFile,
   inspectImportFile,
   selectImportFile,
@@ -11,11 +12,13 @@ import { useUI } from "../../context/UIContext";
 import { formatNumber } from "../../utils/format";
 import { Icon } from "../../components/Icons";
 import { StatusBadge } from "../../components/ui/StatusBadge";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
 interface ImportWizardModalProps {
   open: boolean;
   onClose: () => void;
   onImportSuccess: (result: ImportBatchResult) => void;
+  onBatchDeleted?: () => void;
 }
 
 interface MappingFieldSpec {
@@ -28,7 +31,7 @@ interface MappingFieldSpec {
 const MAPPING_FIELDS: MappingFieldSpec[] = [
   { key: "name", label: "نام محصول", required: true, hint: "تنها فیلد الزامی برای ورود" },
   { key: "brand", label: "برند", hint: "اختیاری" },
-  { key: "category", label: "دسته‌بندی", hint: "اختیاری (در صورت نبودن ساخته می‌شود)" },
+  { key: "category", label: "دسته‌بندی", hint: "اختیاری (به‌صورت خام ذخیره می‌شود و بعداً قابل استخراج به‌عنوان پیشنهاد است)" },
   { key: "sellPrice", label: "قیمت فروش (تومان)", hint: "اختیاری — مستقل از امتیاز تقاضا" },
   { key: "buyPrice", label: "قیمت خرید (تومان)", hint: "اختیاری" },
   { key: "stockStatus", label: "وضعیت موجودی", hint: "موجود / ناموجود / تماس" },
@@ -43,6 +46,7 @@ export function ImportWizardModal({
   open,
   onClose,
   onImportSuccess,
+  onBatchDeleted,
 }: ImportWizardModalProps) {
   const { numeralStyle, addToast } = useUI();
 
@@ -51,6 +55,8 @@ export function ImportWizardModal({
   const [defaultSourceSite, setDefaultSourceSite] = useState("");
   const [isInspecting, setIsInspecting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isDeletingBatch, setIsDeletingBatch] = useState(false);
+  const [confirmUndoImportOpen, setConfirmUndoImportOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<ImportBatchResult | null>(null);
 
@@ -59,7 +65,7 @@ export function ImportWizardModal({
   }
 
   const handleResetAndClose = () => {
-    if (isImporting) {
+    if (isImporting || isDeletingBatch) {
       return;
     }
     setInspectData(null);
@@ -67,7 +73,34 @@ export function ImportWizardModal({
     setDefaultSourceSite("");
     setErrorMessage(null);
     setImportResult(null);
+    setConfirmUndoImportOpen(false);
     onClose();
+  };
+
+  const handleConfirmDeleteImportedBatch = async () => {
+    const batchId = importResult?.importBatchId;
+    setConfirmUndoImportOpen(false);
+    if (!batchId) return;
+
+    setIsDeletingBatch(true);
+    setErrorMessage(null);
+    try {
+      const res = await deleteImportBatch(batchId);
+      addToast({
+        title: res.message,
+        tone: "warning",
+      });
+      setInspectData(null);
+      setMapping(null);
+      setDefaultSourceSite("");
+      setImportResult(null);
+      onBatchDeleted?.();
+      onClose();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "خطا در حذف لیست واردشده");
+    } finally {
+      setIsDeletingBatch(false);
+    }
   };
 
   const handlePickFile = async () => {
@@ -149,11 +182,12 @@ export function ImportWizardModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
-      role="dialog"
-      aria-modal="true"
-    >
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
+        role="dialog"
+        aria-modal="true"
+      >
       <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div>
@@ -251,7 +285,7 @@ export function ImportWizardModal({
                   </div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-white/70 dark:bg-slate-900/70">
-                  <div className="text-slate-500">دسته‌بندی‌های جدید</div>
+                  <div className="text-slate-500">دسته‌بندی خودکار</div>
                   <div className="text-base font-bold mt-0.5">
                     {formatNumber(importResult.createdCategoriesCount, numeralStyle)}
                   </div>
@@ -262,6 +296,10 @@ export function ImportWizardModal({
                     {formatNumber(importResult.durationMs, numeralStyle)} ms
                   </div>
                 </div>
+              </div>
+
+              <div className="text-[11px] text-emerald-800 dark:text-emerald-200/90">
+                نکته: دسته‌بندی‌های موجود در فایل به‌صورت خودکار ساخته نمی‌شوند؛ هر زمان بخواهید می‌توانید از بخش «مدیریت دسته‌بندی‌ها ← استخراج دسته‌های موجود در فایل‌ها» آن‌ها را به‌عنوان پیشنهاد بررسی و تأیید کنید.
               </div>
 
               {importResult.warnings.length > 0 && (
@@ -366,9 +404,19 @@ export function ImportWizardModal({
             قانون حفاظت داده: محصولات تکراری به‌صورت خودکار ادغام نمی‌شوند و نبود قیمت مانع ثبت نیست.
           </div>
           <div className="flex items-center gap-2">
+            {importResult && importResult.importBatchId && (
+              <button
+                type="button"
+                disabled={isDeletingBatch}
+                onClick={() => setConfirmUndoImportOpen(true)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40"
+              >
+                {isDeletingBatch ? "در حال حذف کامل لیست..." : "لغو ورود و حذف این لیست"}
+              </button>
+            )}
             <button
               type="button"
-              disabled={isImporting}
+              disabled={isImporting || isDeletingBatch}
               onClick={handleResetAndClose}
               className="px-4 py-2 rounded-xl text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
             >
@@ -390,5 +438,17 @@ export function ImportWizardModal({
         </div>
       </div>
     </div>
+
+    <ConfirmDialog
+      open={confirmUndoImportOpen}
+      title="لغو ورود و حذف کامل این لیست"
+      description={`تمام ${formatNumber(importResult?.importedCount ?? 0, numeralStyle)} محصولی که از فایل «${inspectData?.fileName ?? ""}» وارد شدند به همراه دسته‌های جدید آن به‌طور کامل حذف می‌شوند. آیا مطمئن هستید؟`}
+      confirmLabel="بله، حذف این لیست"
+      cancelLabel="انصراف"
+      tone="danger"
+      onConfirm={handleConfirmDeleteImportedBatch}
+      onCancel={() => setConfirmUndoImportOpen(false)}
+    />
+    </>
   );
 }

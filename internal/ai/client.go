@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	domainai "medmarket-intelligence/internal/domain/ai"
@@ -43,6 +44,7 @@ type CompletionResult struct {
 
 // Client کلاینت استاندارد Pure-Go برای ارتباط امن با OpenAI، Gemini و سرورهای OpenAI-Compatible.
 type Client struct {
+	mu             sync.RWMutex
 	httpClient     *http.Client
 	openAIEndpoint string
 	geminiBaseURL  string
@@ -72,8 +74,26 @@ func NewClientWithEndpoints(httpClient *http.Client, openAIEndpoint string, gemi
 	return c
 }
 
+// SetHTTPClient کلاینت HTTP متصل به مدیر پروکسی پویا را روی کلاینت AI تزریق می‌کند.
+func (c *Client) SetHTTPClient(httpClient *http.Client) {
+	if httpClient == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.httpClient = httpClient
+}
+
+func (c *Client) currentHTTPClient() *http.Client {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.httpClient != nil {
+		return c.httpClient
+	}
+	return &http.Client{Timeout: 60 * time.Second}
+}
+
 // Complete درخواست تولید پاسخ JSON ساختاریافته را به ارائه‌دهنده انتخابی ارسال می‌کند.
-// کلید API هرگز در URL (برای Gemini از هدر x-goog-api-key استفاده می‌شود) و هرگز در متن خطاها قرار نمی‌گیرد.
 func (c *Client) Complete(ctx context.Context, req CompletionRequest) (CompletionResult, error) {
 	if strings.TrimSpace(req.APIKey) == "" {
 		return CompletionResult{}, errors.New("کلید API ارائه‌دهنده هوش مصنوعی در مخزن امن ثبت نشده است")
@@ -138,7 +158,7 @@ func (c *Client) completeOpenAIStyle(
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.APIKey))
 
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.currentHTTPClient().Do(httpReq)
 	if err != nil {
 		return CompletionResult{}, fmt.Errorf("خطا در ارتباط شبکه با سرویس هوش مصنوعی: %w", err)
 	}
@@ -237,7 +257,7 @@ func (c *Client) completeGemini(ctx context.Context, req CompletionRequest) (Com
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("x-goog-api-key", strings.TrimSpace(req.APIKey))
 
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.currentHTTPClient().Do(httpReq)
 	if err != nil {
 		return CompletionResult{}, fmt.Errorf("خطا در ارتباط شبکه با Gemini API: %w", err)
 	}

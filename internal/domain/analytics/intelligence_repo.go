@@ -1,6 +1,10 @@
 package analytics
 
-import "context"
+import (
+	"context"
+
+	"medmarket-intelligence/internal/domain/common"
+)
 
 // ثابت‌های دسته‌بندی فرصت‌های جدید بازار (صرفاً مبتنی بر داده‌های واقعی ثبت‌شده).
 const (
@@ -44,14 +48,15 @@ type RankedProductItem struct {
 
 // TopProductsQuery فیلترهای صفحه «۱۰۰ محصول برتر».
 type TopProductsQuery struct {
-	Search         string  `json:"search"`
-	Brand          string  `json:"brand"`
-	CategoryID     *int64  `json:"categoryId"`
-	TrendDirection string  `json:"trendDirection"` // all | rising | stable | falling
-	Competition    string  `json:"competition"`    // all | low | medium | high
-	SortBy         string  `json:"sortBy"`         // business_opportunity | demand_score | growth_qoq | volume | margin
-	MinConfidence  float64 `json:"minConfidence"`  // پیش‌فرض ۴۰
-	Limit          int     `json:"limit"`          // حداکثر ۱۰۰
+	Search         string                 `json:"search"`
+	Brand          string                 `json:"brand"`
+	CategoryID     *int64                 `json:"categoryId"`
+	TrendDirection string                 `json:"trendDirection"` // all | rising | stable | falling
+	Competition    string                 `json:"competition"`    // all | low | medium | high
+	SortBy         string                 `json:"sortBy"`         // business_opportunity | demand_score | growth_qoq | volume | margin
+	MinConfidence  float64                `json:"minConfidence"`  // پیش‌فرض ۴۰
+	Limit          int                    `json:"limit"`          // حداکثر ۱۰۰
+	AdvancedFilter *common.AdvancedFilter `json:"advancedFilter,omitempty"`
 }
 
 // TopProductsResult خروجی صفحه «۱۰۰ محصول برتر» بدون هیچ ردیف جعلی یا بدون امتیاز.
@@ -76,12 +81,13 @@ type MarketOpportunityItem struct {
 
 // OpportunityQuery فیلترهای صفحه «فرصت‌های جدید بازار».
 type OpportunityQuery struct {
-	Search          string  `json:"search"`
-	OpportunityType string  `json:"opportunityType"` // all یا یکی از ۵ ثابت Opportunity*
-	CategoryID      *int64  `json:"categoryId"`
-	Brand           string  `json:"brand"`
-	MinConfidence   float64 `json:"minConfidence"`
-	Limit           int     `json:"limit"`
+	Search          string                 `json:"search"`
+	OpportunityType string                 `json:"opportunityType"` // all یا یکی از ۵ ثابت Opportunity*
+	CategoryID      *int64                 `json:"categoryId"`
+	Brand           string                 `json:"brand"`
+	MinConfidence   float64                `json:"minConfidence"`
+	Limit           int                    `json:"limit"`
+	AdvancedFilter  *common.AdvancedFilter `json:"advancedFilter,omitempty"`
 }
 
 // OpportunityResult خروجی صفحه «فرصت‌های جدید بازار» با آمار تفکیکی هر دسته فرصت.

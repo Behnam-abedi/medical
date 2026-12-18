@@ -4,9 +4,11 @@ import {
   extractBatchKeywords,
   extractProductKeywords,
   getKeywordStats,
+  getProductFilterOptions,
   getProductKeywords,
   listKeywords,
   setProductKeywordExcluded,
+  type FilterOptions,
   type KeywordListQuery,
   type KeywordListResult,
   type KeywordOverviewStats,
@@ -20,6 +22,13 @@ import { MarketDataImportPanel } from "./MarketDataImportPanel";
 import { SnapshotHistoryPanel } from "./SnapshotHistoryPanel";
 import { KeywordHistoryModal } from "./KeywordHistoryModal";
 import { KeywordAnalyticsPanel } from "./KeywordAnalyticsPanel";
+import {
+  AdvancedFilterPanel,
+  buildAdvancedFilterPayload,
+  countActiveFilters,
+  createInitialFilterState,
+  type FilterFormState,
+} from "../products/AdvancedFilterPanel";
 
 interface KeywordsPageProps {
   onDatabaseChanged: () => void;
@@ -79,6 +88,9 @@ export function KeywordsPage({ onDatabaseChanged }: KeywordsPageProps) {
   const [includeExcluded, setIncludeExcluded] = useState(false);
   const [sortBy, setSortBy] = useState("relevance");
   const [page, setPage] = useState(1);
+  const [advFilters, setAdvFilters] = useState<FilterFormState>(() => createInitialFilterState("all"));
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterOptions, setFilterOptions] = useState<FilterOptions | null>(null);
 
   const [stats, setStats] = useState<KeywordOverviewStats | null>(null);
   const [data, setData] = useState<KeywordListResult | null>(null);
@@ -103,6 +115,14 @@ export function KeywordsPage({ onDatabaseChanged }: KeywordsPageProps) {
     return () => window.clearTimeout(t);
   }, [searchInput]);
 
+  useEffect(() => {
+    getProductFilterOptions()
+      .then((opt) => setFilterOptions(opt))
+      .catch(() => {});
+  }, []);
+
+  const activeFilterCount = useMemo(() => countActiveFilters(advFilters, "all"), [advFilters]);
+
   const activeQuery = useMemo<KeywordListQuery>(
     () => ({
       search: debouncedSearch,
@@ -117,8 +137,20 @@ export function KeywordsPage({ onDatabaseChanged }: KeywordsPageProps) {
       sortDir: "desc",
       page,
       pageSize: 50,
+      advancedFilter: buildAdvancedFilterPayload(advFilters),
     }),
-    [debouncedSearch, keywordType, intentType, language, dataStatus, onlyBrand, includeExcluded, sortBy, page]
+    [
+      debouncedSearch,
+      keywordType,
+      intentType,
+      language,
+      dataStatus,
+      onlyBrand,
+      includeExcluded,
+      sortBy,
+      page,
+      advFilters,
+    ]
   );
 
   const loadAll = useCallback(async () => {
@@ -497,20 +529,54 @@ export function KeywordsPage({ onDatabaseChanged }: KeywordsPageProps) {
                 </label>
               </div>
 
-              <select
-                value={sortBy}
-                onChange={(e) => {
-                  setSortBy(e.target.value);
-                  setPage(1);
-                }}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-              >
-                <option value="relevance">مرتب‌سازی: امتیاز مرتبط بودن</option>
-                <option value="volume">مرتب‌سازی: حجم جستجو</option>
-                <option value="competition">مرتب‌سازی: شاخص رقابت</option>
-                <option value="id">مرتب‌سازی: جدیدترین</option>
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium ${
+                    filtersOpen || activeFilterCount > 0
+                      ? "border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300"
+                      : "border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  فیلترهای پیشرفته
+                  {activeFilterCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-teal-600 text-white text-[10px]">
+                      {formatNumber(activeFilterCount, numeralStyle)}
+                    </span>
+                  )}
+                </button>
+
+                <select
+                  value={sortBy}
+                  onChange={(e) => {
+                    setSortBy(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                >
+                  <option value="relevance">مرتب‌سازی: امتیاز مرتبط بودن</option>
+                  <option value="volume">مرتب‌سازی: حجم جستجو</option>
+                  <option value="competition">مرتب‌سازی: شاخص رقابت</option>
+                  <option value="id">مرتب‌سازی: جدیدترین</option>
+                </select>
+              </div>
             </div>
+
+            <AdvancedFilterPanel
+              open={filtersOpen}
+              presetStatus="all"
+              filters={advFilters}
+              options={filterOptions}
+              onChange={(next) => {
+                setAdvFilters(next);
+                setPage(1);
+              }}
+              onReset={() => {
+                setAdvFilters(createInitialFilterState("all"));
+                setPage(1);
+              }}
+            />
           </section>
 
           <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">

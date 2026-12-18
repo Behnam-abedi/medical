@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// CategoryWithCount اطلاعات هر دسته‌بندی همراه با تعداد محصولات فعال آن.
+// CategoryWithCount اطلاعات هر دسته‌بندی همراه با نام والد، وضعیت سه‌حالته و تعداد محصولات فعال آن.
 type CategoryWithCount struct {
 	ID           int64     `json:"id"`
 	Name         string    `json:"name"`
@@ -13,6 +13,7 @@ type CategoryWithCount struct {
 	ParentID     *int64    `json:"parentId"`
 	ParentName   string    `json:"parentName"`
 	SourceType   string    `json:"sourceType"`
+	Status       string    `json:"status"`
 	IsConfirmed  bool      `json:"isConfirmed"`
 	ProductCount int64     `json:"productCount"`
 	CreatedAt    time.Time `json:"createdAt"`
@@ -21,15 +22,18 @@ type CategoryWithCount struct {
 
 // CreateCategoryInput ورودی ساخت دسته‌بندی جدید.
 type CreateCategoryInput struct {
-	Name     string `json:"name"`
-	ParentID *int64 `json:"parentId"`
+	Name       string `json:"name"`
+	ParentID   *int64 `json:"parentId"`
+	SourceType string `json:"sourceType,omitempty"`
+	Status     string `json:"status,omitempty"`
 }
 
-// UpdateCategoryInput ورودی ویرایش نام یا والد دسته‌بندی.
+// UpdateCategoryInput ورودی ویرایش نام، والد یا وضعیت دسته‌بندی.
 type UpdateCategoryInput struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
 	ParentID *int64 `json:"parentId"`
+	Status   string `json:"status"`
 }
 
 // AssignCategoryRequest ورودی اختصاص یک دسته‌بندی به یک یا چند محصول.
@@ -38,14 +42,67 @@ type AssignCategoryRequest struct {
 	CategoryID *int64  `json:"categoryId"`
 }
 
+// BulkDeleteCategoriesResult گزارش حذف گروهی دسته‌بندی‌ها بدون حذف محصولات مرتبط.
+type BulkDeleteCategoriesResult struct {
+	RequestedCount int   `json:"requestedCount"`
+	DeletedCount   int64 `json:"deletedCount"`
+	Message        string `json:"message"`
+}
+
+// BulkUpdateCategoryStatusRequest ورودی تغییر گروهی وضعیت دسته‌بندی‌ها (تأیید، پیشنهادی، غیرفعال).
+type BulkUpdateCategoryStatusRequest struct {
+	CategoryIDs []int64 `json:"categoryIds"`
+	Status      string  `json:"status"`
+}
+
+// ExtractImportCategoriesResult گزارش استخراج مستقل دسته‌بندی‌های خام موجود در فایل‌های واردشده به‌عنوان پیشنهاد.
+type ExtractImportCategoriesResult struct {
+	FoundUniqueCount      int                 `json:"foundUniqueCount"`
+	CreatedSuggestedCount int                 `json:"createdSuggestedCount"`
+	AlreadyExistingCount  int                 `json:"alreadyExistingCount"`
+	SuggestedCategories   []CategoryWithCount `json:"suggestedCategories"`
+	Message               string              `json:"message"`
+}
+
+// SetProductCategoriesRequest ورودی تنظیم چنددسته‌ای یک محصول (همراه با انتخاب دسته اصلی).
+type SetProductCategoriesRequest struct {
+	ProductID         int64   `json:"productId"`
+	CategoryIDs       []int64 `json:"categoryIds"`
+	PrimaryCategoryID *int64  `json:"primaryCategoryId"`
+}
+
+// MergeCategoriesRequest ورودی ادغام یک دسته‌بندی کم‌امتیاز/اضافی در یک دسته‌بندی مقصد قوی‌تر (با حفظ و انتقال تمام محصولات).
+type MergeCategoriesRequest struct {
+	SourceCategoryID int64 `json:"sourceCategoryId"`
+	TargetCategoryID int64 `json:"targetCategoryId"`
+	DeleteSource     bool  `json:"deleteSource"`
+}
+
+// MergeCategoriesResult گزارش ادغام دو دسته‌بندی و انتقال محصولات و زیردسته‌ها.
+type MergeCategoriesResult struct {
+	SourceCategoryID        int64  `json:"sourceCategoryId"`
+	TargetCategoryID        int64  `json:"targetCategoryId"`
+	SourceCategoryName      string `json:"sourceCategoryName"`
+	TargetCategoryName      string `json:"targetCategoryName"`
+	MovedProductsCount      int64  `json:"movedProductsCount"`
+	MovedSubcategoriesCount int64  `json:"movedSubcategoriesCount"`
+	Message                 string `json:"message"`
+}
+
 // CategoryRepository قرارداد دسترسی به دسته‌بندی‌ها.
 type CategoryRepository interface {
 	ListWithCounts(ctx context.Context) ([]CategoryWithCount, error)
 	Create(ctx context.Context, input CreateCategoryInput) (CategoryWithCount, error)
 	Update(ctx context.Context, input UpdateCategoryInput) (CategoryWithCount, error)
 	Delete(ctx context.Context, id int64) error
+	DeleteBatch(ctx context.Context, ids []int64) (BulkDeleteCategoriesResult, error)
+	MergeCategoryInto(ctx context.Context, req MergeCategoriesRequest) (MergeCategoriesResult, error)
+	UpdateStatusBatch(ctx context.Context, req BulkUpdateCategoryStatusRequest) (int64, error)
+	ExtractFromImportRaw(ctx context.Context, importBatchID *int64) (ExtractImportCategoriesResult, error)
 	SeedStandardMedical(ctx context.Context) (int, error)
 	AssignProductsCategory(ctx context.Context, req AssignCategoryRequest) (int64, error)
+	SetProductCategories(ctx context.Context, req SetProductCategoriesRequest) error
+	ListCategoriesForProduct(ctx context.Context, productID int64) ([]ProductCategoryLink, error)
 	ConfirmSuggestedCategory(ctx context.Context, productID int64) error
 	RejectSuggestedCategory(ctx context.Context, productID int64) error
 }

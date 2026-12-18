@@ -80,12 +80,13 @@ func (s *MarketIntelligenceService) DetectMarketOpportunities(
 	}
 
 	scoredItems, _, err := s.repo.ListScoredProducts(ctx, analytics.TopProductsQuery{
-		Search:        query.Search,
-		Brand:         query.Brand,
-		CategoryID:    query.CategoryID,
-		MinConfidence: minConf,
-		SortBy:        "business_opportunity",
-		Limit:         600,
+		Search:         query.Search,
+		Brand:          query.Brand,
+		CategoryID:     query.CategoryID,
+		MinConfidence:  minConf,
+		SortBy:         "business_opportunity",
+		Limit:          600,
+		AdvancedFilter: query.AdvancedFilter,
 	})
 	if err != nil {
 		return analytics.OpportunityResult{}, err
@@ -148,8 +149,8 @@ func (s *MarketIntelligenceService) CompareProducts(
 	if len(uniqueIDs) < 2 {
 		return analytics.ProductComparisonResult{}, fmt.Errorf("برای مقایسه گروهی حداقل ۲ محصول یکتا انتخاب کنید")
 	}
-	if len(uniqueIDs) > 10 {
-		return analytics.ProductComparisonResult{}, fmt.Errorf("حداکثر ۱۰ محصول به‌صورت هم‌زمان قابل مقایسه هستند")
+	if len(uniqueIDs) > 50 {
+		return analytics.ProductComparisonResult{}, fmt.Errorf("حداکثر ۵۰ محصول به‌صورت هم‌زمان در هر دسته قابل مقایسه هستند")
 	}
 
 	snapshots, err := s.repo.LoadProductsSnapshotByIDs(ctx, uniqueIDs)

@@ -4,7 +4,7 @@ import {
   type KeywordMetricHistoryView,
 } from "../../lib/bridge";
 import { useUI } from "../../context/UIContext";
-import { formatDateTime, formatNumber } from "../../utils/format";
+import { formatDateTime, formatNumber, formatYearMonth } from "../../utils/format";
 import { Icon } from "../../components/Icons";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 
@@ -119,7 +119,7 @@ export function KeywordHistoryModal({ keyword, onClose }: KeywordHistoryModalPro
                           className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
                         >
                           <span className="font-mono text-slate-500 ml-1.5" dir="ltr">
-                            {mv.yearMonth}:
+                            {formatYearMonth(mv.yearMonth, numeralStyle)}:
                           </span>
                           <strong>
                             {mv.searchVolume !== null

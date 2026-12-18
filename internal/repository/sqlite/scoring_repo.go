@@ -262,31 +262,37 @@ func (r *ScoringRepository) ListProductIDsForScoring(ctx context.Context, onlyWi
 		limit = 2000
 	}
 
-	whereExtra := ""
+	var querySQL string
 	if onlyWithMarketData {
-		whereExtra = `
-			AND (
-				EXISTS (
-					SELECT 1
-					FROM product_keywords pk
-					INNER JOIN keyword_metrics_history kmh ON kmh.keyword_id = pk.keyword_id
-					WHERE pk.product_id = p.id AND pk.is_excluded = 0 AND kmh.data_status = 'data_available'
-				)
-				OR EXISTS (
-					SELECT 1 FROM trends_series_history t
-					WHERE t.product_id = p.id AND t.data_status = 'data_available'
-				)
+		querySQL = `
+			WITH eligible_products AS (
+				SELECT DISTINCT pk.product_id
+				FROM product_keywords pk
+				INNER JOIN keyword_metrics_history kmh ON kmh.keyword_id = pk.keyword_id
+				WHERE pk.is_excluded = 0 AND kmh.data_status = 'data_available'
+				UNION
+				SELECT DISTINCT t.product_id
+				FROM trends_series_history t
+				WHERE t.product_id IS NOT NULL AND t.data_status = 'data_available'
 			)
+			SELECT p.id
+			FROM products p
+			INNER JOIN eligible_products ep ON ep.product_id = p.id
+			WHERE p.is_merged = 0
+			ORDER BY p.id ASC
+			LIMIT ?;
+		`
+	} else {
+		querySQL = `
+			SELECT p.id
+			FROM products p
+			WHERE p.is_merged = 0
+			ORDER BY p.id ASC
+			LIMIT ?;
 		`
 	}
 
-	rows, err := r.db.DB().QueryContext(ctx, `
-		SELECT p.id
-		FROM products p
-		WHERE p.is_merged = 0`+whereExtra+`
-		ORDER BY p.id ASC
-		LIMIT ?;
-	`, limit)
+	rows, err := r.db.DB().QueryContext(ctx, querySQL, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -368,6 +374,9 @@ func (r *ScoringRepository) SaveProductScore(ctx context.Context, res analytics.
 		}
 		if res.YoYGrowthPct != nil {
 			addCol("yoy_growth_pct", *res.YoYGrowthPct)
+		}
+		if res.StabilityScore != nil {
+			addCol("stability_score", *res.StabilityScore)
 		}
 		if res.PeakMonth != "" {
 			addCol("peak_month", res.PeakMonth)

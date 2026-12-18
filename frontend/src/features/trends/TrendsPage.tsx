@@ -1,17 +1,26 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  getProductFilterOptions,
   listTrendOverview,
   scoreProductsBatch,
+  type FilterOptions,
   type TrendOverviewResult,
 } from "../../lib/bridge";
 import { useUI } from "../../context/UIContext";
-import { formatNumber } from "../../utils/format";
+import { formatNumber, formatYearMonth } from "../../utils/format";
 import { Icon } from "../../components/Icons";
 import { StatusBadge, type BadgeTone } from "../../components/ui/StatusBadge";
 import {
   ProductIntelligenceModal,
   type DetailTab,
 } from "../products/ProductIntelligenceModal";
+import {
+  AdvancedFilterPanel,
+  buildAdvancedFilterPayload,
+  countActiveFilters,
+  createInitialFilterState,
+  type FilterFormState,
+} from "../products/AdvancedFilterPanel";
 
 interface TrendsPageProps {
   title: string;
@@ -54,7 +63,7 @@ export function TrendsPage({
   presetDirection,
   onDatabaseChanged,
 }: TrendsPageProps) {
-  const { numeralStyle, addToast } = useUI();
+  const { numeralStyle, calendarMode, addToast } = useUI();
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -62,6 +71,12 @@ export function TrendsPage({
   const [seasonality, setSeasonality] = useState<string>("all");
   const [sortBy, setSortBy] = useState<string>("adjusted_qoq");
   const [onlyWithData, setOnlyWithData] = useState<boolean>(true);
+  const [advFilters, setAdvFilters] = useState<FilterFormState>(() => ({
+    ...createInitialFilterState("all"),
+    trendDirection: presetDirection,
+  }));
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterOptions, setFilterOptions] = useState<FilterOptions | null>(null);
 
   const [result, setResult] = useState<TrendOverviewResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -73,12 +88,21 @@ export function TrendsPage({
 
   useEffect(() => {
     setDirection(presetDirection);
+    setAdvFilters((prev) => ({ ...prev, trendDirection: presetDirection }));
   }, [presetDirection]);
+
+  useEffect(() => {
+    getProductFilterOptions()
+      .then((opt) => setFilterOptions(opt))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(searchInput.trim()), 250);
     return () => window.clearTimeout(t);
   }, [searchInput]);
+
+  const activeFilterCount = useMemo(() => countActiveFilters(advFilters, "all"), [advFilters]);
 
   const loadTrends = useCallback(async () => {
     setIsLoading(true);
@@ -92,6 +116,7 @@ export function TrendsPage({
         onlyWithData,
         sortBy,
         limit: 200,
+        advancedFilter: buildAdvancedFilterPayload(advFilters),
       });
       setResult(res);
     } catch (err: unknown) {
@@ -103,7 +128,7 @@ export function TrendsPage({
     } finally {
       setIsLoading(false);
     }
-  }, [debouncedSearch, direction, seasonality, onlyWithData, sortBy, addToast]);
+  }, [debouncedSearch, direction, seasonality, onlyWithData, sortBy, advFilters, addToast]);
 
   useEffect(() => {
     loadTrends();
@@ -242,18 +267,21 @@ export function TrendsPage({
       </section>
 
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-center">
+        <div className="flex flex-wrap items-center gap-2.5">
           <input
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="جستجوی نام محصول یا برند..."
-            className="lg:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+            className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           />
 
           <select
             value={direction}
-            onChange={(e) => setDirection(e.target.value)}
+            onChange={(e) => {
+              setDirection(e.target.value);
+              setAdvFilters((prev) => ({ ...prev, trendDirection: e.target.value }));
+            }}
             className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           >
             <option value="all">همه جهت‌های روند</option>
@@ -265,7 +293,10 @@ export function TrendsPage({
 
           <select
             value={seasonality}
-            onChange={(e) => setSeasonality(e.target.value)}
+            onChange={(e) => {
+              setSeasonality(e.target.value);
+              setAdvFilters((prev) => ({ ...prev, seasonalityStatus: e.target.value }));
+            }}
             className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           >
             <option value="all">همه وضعیت‌های فصلی</option>
@@ -286,7 +317,24 @@ export function TrendsPage({
             <option value="confidence">مرتب‌سازی: اطمینان داده</option>
           </select>
 
-          <label className="inline-flex items-center justify-end gap-2 cursor-pointer px-1">
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border font-medium ${
+              filtersOpen || activeFilterCount > 0
+                ? "border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300"
+                : "border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            فیلترهای پیشرفته
+            {activeFilterCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-teal-600 text-white text-[10px]">
+                {formatNumber(activeFilterCount, numeralStyle)}
+              </span>
+            )}
+          </button>
+
+          <label className="inline-flex items-center gap-2 cursor-pointer px-1">
             <input
               type="checkbox"
               checked={onlyWithData}
@@ -296,6 +344,25 @@ export function TrendsPage({
             <span>فقط دارای داده</span>
           </label>
         </div>
+
+        <AdvancedFilterPanel
+          open={filtersOpen}
+          presetStatus="all"
+          filters={advFilters}
+          options={filterOptions}
+          onChange={(next) => {
+            setAdvFilters(next);
+            setDirection(next.trendDirection);
+            setSeasonality(next.seasonalityStatus);
+          }}
+          onReset={() => {
+            const init = { ...createInitialFilterState("all"), trendDirection: presetDirection };
+            setAdvFilters(init);
+            setDirection(presetDirection);
+            setSeasonality("all");
+          }}
+          onApplyTopGrowthSort={() => setSortBy("adjusted_yoy")}
+        />
       </section>
 
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
@@ -381,7 +448,7 @@ export function TrendsPage({
                           <StatusBadge label={sea.label} tone={sea.tone} />
                           {item.peakMonth && (
                             <div className="text-[10px] text-slate-500">
-                              اوج: {item.peakMonthLabelFa}
+                              اوج: {formatYearMonth(item.peakMonth, numeralStyle, calendarMode)}
                             </div>
                           )}
                         </div>

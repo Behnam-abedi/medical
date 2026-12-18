@@ -495,6 +495,154 @@ func (r *ErrorRepository) Resolve(ctx context.Context, errorIDs []int64) (ops.Er
 	}, nil
 }
 
+// DeleteErrors رکوردهای خطای انتخاب‌شده را به‌طور دائم از لیست پاک کرده و تلاش مجدد برای محصولات مرتبط را متوقف می‌کند.
+func (r *ErrorRepository) DeleteErrors(ctx context.Context, errorIDs []int64) (ops.ErrorActionResult, error) {
+	if len(errorIDs) == 0 {
+		return ops.ErrorActionResult{}, fmt.Errorf("هیچ خطایی برای پاک کردن انتخاب نشده است")
+	}
+
+	var affectedErrors, affectedProducts int64
+	err := r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		seenProducts := make(map[int64]struct{})
+		productIDs := make([]int64, 0)
+
+		for _, errID := range errorIDs {
+			var prodID, jobItemID sql.NullInt64
+			if scanErr := tx.QueryRowContext(ctx, `
+				SELECT product_id, job_item_id
+				FROM error_records
+				WHERE id = ?
+			`, errID).Scan(&prodID, &jobItemID); scanErr != nil {
+				if scanErr == sql.ErrNoRows {
+					continue
+				}
+				return scanErr
+			}
+
+			if jobItemID.Valid {
+				if _, execErr := tx.ExecContext(ctx, `
+					UPDATE job_items
+					SET status = 'cancelled',
+					    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+					WHERE id = ? AND status IN ('failed', 'retry_scheduled', 'pending')
+				`, jobItemID.Int64); execErr != nil {
+					return execErr
+				}
+			}
+
+			res, execErr := tx.ExecContext(ctx, "DELETE FROM error_records WHERE id = ?;", errID)
+			if execErr != nil {
+				return execErr
+			}
+			if aff, _ := res.RowsAffected(); aff > 0 {
+				affectedErrors += aff
+			}
+
+			if prodID.Valid {
+				if _, dup := seenProducts[prodID.Int64]; !dup {
+					seenProducts[prodID.Int64] = struct{}{}
+					productIDs = append(productIDs, prodID.Int64)
+				}
+			}
+		}
+
+		for _, pid := range productIDs {
+			var remainingOpen int64
+			if scanErr := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*)
+				FROM error_records
+				WHERE product_id = ? AND status IN ('open', 'retrying')
+			`, pid).Scan(&remainingOpen); scanErr != nil {
+				return scanErr
+			}
+			if remainingOpen > 0 {
+				continue
+			}
+
+			if _, execErr := tx.ExecContext(ctx, `
+				UPDATE job_items
+				SET status = 'cancelled',
+				    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+				WHERE product_id = ? AND status IN ('failed', 'retry_scheduled')
+			`, pid); execErr != nil {
+				return execErr
+			}
+
+			pRes, pErr := tx.ExecContext(ctx, `
+				UPDATE products
+				SET processing_status = 'paused',
+				    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+				WHERE id = ? AND is_merged = 0 AND processing_status IN ('failed', 'retry_scheduled')
+			`, pid)
+			if pErr != nil {
+				return pErr
+			}
+			if aff, _ := pRes.RowsAffected(); aff > 0 {
+				affectedProducts += aff
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return ops.ErrorActionResult{}, err
+	}
+
+	return ops.ErrorActionResult{
+		AffectedErrors:   affectedErrors,
+		AffectedProducts: affectedProducts,
+		Message:          fmt.Sprintf("%d خطا به‌طور کامل از لیست پاک شد و تلاش مجدد برای %d محصول متوقف گردید.", affectedErrors, affectedProducts),
+	}, nil
+}
+
+// ClearAll کل لیست مرکز خطاها را خالی کرده و تمام محصولات ناموفق/در صف Retry را از تلاش مجدد خارج می‌کند (بدون حذف محصولات).
+func (r *ErrorRepository) ClearAll(ctx context.Context) (ops.ErrorActionResult, error) {
+	var affectedErrors, affectedProducts int64
+	err := r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, execErr := tx.ExecContext(ctx, `
+			UPDATE job_items
+			SET status = 'cancelled',
+			    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+			WHERE status IN ('failed', 'retry_scheduled')
+			   OR id IN (SELECT job_item_id FROM error_records WHERE job_item_id IS NOT NULL);
+		`); execErr != nil {
+			return execErr
+		}
+
+		pRes, pErr := tx.ExecContext(ctx, `
+			UPDATE products
+			SET processing_status = 'paused',
+			    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+			WHERE is_merged = 0 AND processing_status IN ('failed', 'retry_scheduled');
+		`)
+		if pErr != nil {
+			return pErr
+		}
+		if aff, _ := pRes.RowsAffected(); aff > 0 {
+			affectedProducts = aff
+		}
+
+		res, execErr := tx.ExecContext(ctx, "DELETE FROM error_records;")
+		if execErr != nil {
+			return execErr
+		}
+		if aff, _ := res.RowsAffected(); aff > 0 {
+			affectedErrors = aff
+		}
+
+		return nil
+	})
+	if err != nil {
+		return ops.ErrorActionResult{}, err
+	}
+
+	return ops.ErrorActionResult{
+		AffectedErrors:   affectedErrors,
+		AffectedProducts: affectedProducts,
+		Message:          fmt.Sprintf("لیست خطاها به‌طور کامل خالی شد (%d خطا پاک و %d محصول از صف تلاش مجدد خارج شدند).", affectedErrors, affectedProducts),
+	}, nil
+}
+
 func (r *ErrorRepository) getByID(ctx context.Context, id int64) (ops.ErrorRecord, error) {
 	rows, err := r.db.DB().QueryContext(ctx, `
 		SELECT

@@ -121,4 +121,76 @@ func TestApp_SystemInfoImportCategoryDedupAndLogsFlow(t *testing.T) {
 	if dbStatus.TotalProducts != 2 || dbStatus.TotalCategories != 6 {
 		t.Errorf("شمارنده‌های دیتابیس پس از Undo نادرست است: %+v", dbStatus)
 	}
+
+	// بررسی متد DeleteProducts برای حذف انتخابی یک محصول
+	delRes, err := application.DeleteProducts([]int64{1})
+	if err != nil || delRes.DeletedCount != 1 {
+		t.Fatalf("خطا در DeleteProducts: res=%+v err=%v", delRes, err)
+	}
+	afterDelStatus, err := application.GetDatabaseStatus()
+	if err != nil || afterDelStatus.TotalProducts != 1 {
+		t.Fatalf("تعداد محصولات پس از حذف تکی باید ۱ باشد: %+v err=%v", afterDelStatus, err)
+	}
+}
+
+func TestApp_BulkOperationsByFilterAcrossPages(t *testing.T) {
+	paths, err := config.ResolvePathsFromBase(t.TempDir(), "MedMarketBulkFilterTest")
+	if err != nil {
+		t.Fatalf("خطا در ساخت مسیرهای تست: %v", err)
+	}
+
+	db, err := sqlite.Open(filepath.Join(paths.DataDir, "medmarket.db"))
+	if err != nil {
+		t.Fatalf("خطا در باز کردن دیتابیس تست: %v", err)
+	}
+
+	application := NewApp(paths, db)
+	application.Startup(context.Background())
+	defer application.Shutdown(context.Background())
+
+	_, err = application.productRepo.ImportBatch(context.Background(), []product.ImportRowInput{
+		{Name: "گوشی پزشکی مدل A", NormalizedName: "گوشی پزشکی مدل a", Brand: "TargetBrand", SourceSite: "s1"},
+		{Name: "گوشی پزشکی مدل B", NormalizedName: "گوشی پزشکی مدل b", Brand: "TargetBrand", SourceSite: "s1"},
+		{Name: "گوشی پزشکی مدل C", NormalizedName: "گوشی پزشکی مدل c", Brand: "TargetBrand", SourceSite: "s1"},
+		{Name: "فشارسنج دیجیتال X", NormalizedName: "فشارسنج دیجیتال x", Brand: "OtherBrand", SourceSite: "s1"},
+	})
+	if err != nil {
+		t.Fatalf("خطا در درج محصولات تست: %v", err)
+	}
+
+	cat, err := application.CreateCategory(product.CreateCategoryInput{
+		Name: "دسته‌بندی تست چندصفحه‌ای",
+	})
+	if err != nil {
+		t.Fatalf("خطا در ایجاد دسته: %v", err)
+	}
+
+	filterQuery := product.ProductListQuery{
+		Brand:    "TargetBrand",
+		Page:     1,
+		PageSize: 1, // صفحه فعلی فقط ۱ ردیف دارد اما فیلتر کل ۳ ردیف را شامل می‌شود
+	}
+
+	pageRes, err := application.ListProducts(filterQuery)
+	if err != nil || len(pageRes.Items) != 1 || pageRes.Total != 3 {
+		t.Fatalf("صفحه‌بندی فیلترشده نادرست است: total=%d len=%d err=%v", pageRes.Total, len(pageRes.Items), err)
+	}
+
+	updatedCount, err := application.AssignProductsCategoryByFilter(AssignCategoryByFilterRequest{
+		Query:      filterQuery,
+		CategoryID: &cat.ID,
+	})
+	if err != nil || updatedCount != 3 {
+		t.Fatalf("تخصیص گروهی دسته روی همه صفحات فیلترشده باید ۳ محصول را به‌روزرسانی کند: updated=%d err=%v", updatedCount, err)
+	}
+
+	delRes, err := application.DeleteProductsByFilter(filterQuery)
+	if err != nil || delRes.DeletedCount != 3 {
+		t.Fatalf("حذف گروهی روی همه صفحات فیلترشده باید ۳ محصول را حذف کند: res=%+v err=%v", delRes, err)
+	}
+
+	remaining, err := application.GetDatabaseStatus()
+	if err != nil || remaining.TotalProducts != 1 {
+		t.Fatalf("محصول غیرفیلترشده (OtherBrand) باید دست‌نخورده باقی بماند: total=%d err=%v", remaining.TotalProducts, err)
+	}
 }

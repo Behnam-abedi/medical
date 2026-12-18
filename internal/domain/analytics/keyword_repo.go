@@ -1,6 +1,10 @@
 package analytics
 
-import "context"
+import (
+	"context"
+
+	"medmarket-intelligence/internal/domain/common"
+)
 
 // ExtractedKeyword یک کلمه کلیدی استخراج‌شده برای یک محصول پیش از ذخیره در دیتابیس.
 type ExtractedKeyword struct {
@@ -16,18 +20,19 @@ type ExtractedKeyword struct {
 
 // KeywordListQuery پارامترهای جستجو، فیلتر و صفحه‌بندی صفحه «کلمات کلیدی».
 type KeywordListQuery struct {
-	Search          string `json:"search"`
-	ProductID       *int64 `json:"productId"`
-	KeywordType     string `json:"keywordType"`
-	IntentType      string `json:"intentType"`
-	Language        string `json:"language"`
-	DataStatus      string `json:"dataStatus"` // all | data_available | no_data | fetch_error | not_fetched
-	OnlyBrand       bool   `json:"onlyBrand"`
-	IncludeExcluded bool   `json:"includeExcluded"`
-	SortBy          string `json:"sortBy"`  // relevance | volume | competition | id
-	SortDir         string `json:"sortDir"` // asc | desc
-	Page            int    `json:"page"`
-	PageSize        int    `json:"pageSize"`
+	Search          string                 `json:"search"`
+	ProductID       *int64                 `json:"productId"`
+	KeywordType     string                 `json:"keywordType"`
+	IntentType      string                 `json:"intentType"`
+	Language        string                 `json:"language"`
+	DataStatus      string                 `json:"dataStatus"` // all | data_available | no_data | fetch_error | not_fetched
+	OnlyBrand       bool                   `json:"onlyBrand"`
+	IncludeExcluded bool                   `json:"includeExcluded"`
+	SortBy          string                 `json:"sortBy"`  // relevance | volume | competition | id
+	SortDir         string                 `json:"sortDir"` // asc | desc
+	Page            int                    `json:"page"`
+	PageSize        int                    `json:"pageSize"`
+	AdvancedFilter  *common.AdvancedFilter `json:"advancedFilter,omitempty"`
 }
 
 // ProductKeywordView نمای کامل هر کلمه کلیدی متصل به محصول همراه با آخرین متریک‌های واقعی (بدون عدد ساختگی).

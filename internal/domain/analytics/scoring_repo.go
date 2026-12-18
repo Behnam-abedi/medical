@@ -102,6 +102,7 @@ type ProductScoreResult struct {
 	AvgMonthlySearches       *int64                        `json:"avgMonthlySearches"`
 	QoQGrowthPct             *float64                      `json:"qoqGrowthPct"`
 	YoYGrowthPct             *float64                      `json:"yoyGrowthPct"`
+	StabilityScore           *float64                      `json:"stabilityScore"`
 	TrendDirection           string                        `json:"trendDirection"`
 	SeasonalityStatus        string                        `json:"seasonalityStatus"`
 	PeakMonth                string                        `json:"peakMonth"`

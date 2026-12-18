@@ -3,10 +3,16 @@ package providers
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"medmarket-intelligence/internal/security"
 )
+
+// httpClientAware قراردادی اختیاری برای آداپتورهایی که درخواست HTTP بیرونی ارسال می‌کنند (جهت تزریق پروکسی).
+type httpClientAware interface {
+	SetHTTPClient(client *http.Client)
+}
 
 // Registry مدیریت مرکزی و ماژولار تمامی منابع داده (Providers) بدون وابستگی هسته به یک منبع خاص.
 type Registry struct {
@@ -28,6 +34,20 @@ func NewRegistry(secrets security.SecretStore) *Registry {
 	reg.Register(NewGoogleTrendsProvider(secrets))
 	reg.Register(NewManualImportProvider())
 	return reg
+}
+
+// SetHTTPClient کلاینت HTTP متصل به مدیر پروکسی را روی تمام Providerهای پشتیبان تزریق می‌کند.
+func (r *Registry) SetHTTPClient(client *http.Client) {
+	if client == nil {
+		return
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, p := range r.providers {
+		if aware, ok := p.(httpClientAware); ok {
+			aware.SetHTTPClient(client)
+		}
+	}
 }
 
 // Register یک Provider جدید را بدون نیاز به تغییر هسته نرم‌افزار اضافه می‌کند.
